@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>JORVIS — sanal işlem takibi</title>
+<style>
+:root{--bg:#0b0f14;--card:#121923;--line:#1f2a37;--tx:#e6edf3;--dim:#8b98a5;--up:#2ecc71;--dn:#ff5c5c;--acc:#f5b041}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:14px}
+h1{font-size:18px;margin:4px 0 2px;letter-spacing:.5px}h1 b{color:var(--acc)}
+.sub{color:var(--dim);font-size:12px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line);margin-right:6px}
+.ok{color:var(--up);border-color:#1e5e3a}.bad{color:var(--dn);border-color:#6b2a2a}.warn{color:var(--acc);border-color:#6b5320}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.k{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.6px}.v{font-size:20px;font-weight:600;margin-top:2px}
+.up{color:var(--up)}.dn{color:var(--dn)}.dim{color:var(--dim)}
+section{margin:14px 0}section h2{font-size:13px;color:var(--acc);text-transform:uppercase;letter-spacing:.8px;margin:0 0 6px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{color:var(--dim);font-weight:500;font-size:11px}td.r,th.r{text-align:right}
+.scroll{overflow-x:auto}
+.warnbox{border:1px solid #6b5320;background:#1c1609;color:#f3d9a4;border-radius:10px;padding:10px 12px;font-size:12px;margin-top:16px}
+#gate{max-width:360px;margin:12vh auto;text-align:center}
+#gate input{width:100%;padding:12px;border-radius:8px;border:1px solid var(--line);background:#0e141b;color:var(--tx);font-size:16px;margin:12px 0}
+#gate button,.btn{padding:10px 16px;border-radius:8px;border:0;background:var(--acc);color:#111;font-weight:600;font-size:15px;cursor:pointer}
+.btn.small{padding:4px 10px;font-size:12px;background:#243042;color:var(--tx)}
+#err{color:var(--dn);min-height:20px}
+svg{width:100%;height:120px;display:block}
+.empty{color:var(--dim);padding:6px 0}
+</style>
+</head>
+<body>
+<div id="gate">
+  <h1>🤖 <b>JORVIS</b> takip</h1>
+  <div class="sub">Sanal (kâğıt) işlem kaydı — grup şifresiyle açılır</div>
+  <input id="pw" type="password" placeholder="Şifre" autocomplete="current-password">
+  <button id="go">Aç</button>
+  <div id="err"></div>
+</div>
+<div class="wrap" id="app" style="display:none">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+    <div><h1>🤖 <b>JORVIS CORE</b> — sanal işlem takibi</h1><div class="sub" id="upd"></div></div>
+    <button class="btn small" id="out">Çıkış</button>
+  </div>
+  <div style="margin-top:8px" id="pills"></div>
+  <div class="grid" id="kpi"></div>
+  <section><h2>Sermaye (son 14 gün)</h2><div class="card"><svg id="eq" viewBox="0 0 600 120" preserveAspectRatio="none"></svg></div></section>
+  <section><h2>Açık işlemler</h2><div class="card scroll" id="open"></div></section>
+  <section><h2>Kapanan işlemler</h2><div class="card scroll" id="closed"></div></section>
+  <section><h2>Gün gün sonuç</h2><div class="card scroll" id="days"></div></section>
+  <section><h2>Performans</h2><div class="card" id="perf"></div></section>
+  <div class="warnbox">⚠️ Bu sayfa <b>sanal (kâğıt) işlemleri</b> gösterir; gerçek para kullanılmaz. Yatırım tavsiyesi değildir.
+    Geçmiş sonuç geleceği göstermez, kazanç garantisi yoktur. Kaldıraçlı işlemler sermayenin tamamını kaybettirebilir.
+    Ücret, fonlama ve kayma sonuçlara dahildir.</div>
+  <div class="sub" style="margin:10px 0 30px">Sayfa 2 dakikada bir kendini yeniler. Veri JORVIS'ten birkaç dakika gecikmeli gelebilir.</div>
+</div>
+<script>
+const OWNER = "merdal031-oss", REPO = "jorvis-trade";
+const $ = s => document.querySelector(s);
+const enc = new TextEncoder();
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let PW = null, KEYS = null, KEYSALT = null, TIMER = null;
+const store = { get(){ try { return localStorage.getItem("jv_pw"); } catch(e){ return null; } },
+  set(v){ try { v ? localStorage.setItem("jv_pw", v) : localStorage.removeItem("jv_pw"); } catch(e){} } };
+
+async function derive(pw, salt, it) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt, iterations: it}, base, 512));
+  const ek = await crypto.subtle.importKey("raw", bits.slice(0,32), {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+  const mk = await crypto.subtle.importKey("raw", bits.slice(32), {name:"HMAC", hash:"SHA-256"}, false, ["sign","verify"]);
+  return {ek, mk};
+}
+async function openBox(box, pw) {
+  const salt = b64(box.salt), nonce = b64(box.nonce), ct = b64(box.ct), tag = b64(box.tag);
+  const sk = box.salt + ":" + box.it + ":" + pw;
+  if (KEYSALT !== sk) { KEYS = await derive(pw, salt, box.it); KEYSALT = sk; }
+  const msg = new Uint8Array(salt.length + nonce.length + ct.length); msg.set(salt); msg.set(nonce, salt.length); msg.set(ct, salt.length + nonce.length);
+  if (!await crypto.subtle.verify("HMAC", KEYS.mk, tag, msg)) throw new Error("WRONG");
+  const nb = Math.ceil(ct.length / 32), jobs = [];
+  for (let i = 0; i < nb; i++) { const m = new Uint8Array(20); m.set(nonce); new DataView(m.buffer).setUint32(16, i); jobs.push(crypto.subtle.sign("HMAC", KEYS.ek, m)); }
+  const ks = await Promise.all(jobs), pt = new Uint8Array(ct.length);
+  for (let i = 0; i < ct.length; i++) pt[i] = ct[i] ^ new Uint8Array(ks[i >> 5])[i & 31];
+  const ds = new Blob([pt]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(ds).text());
+}
+async function fetchBox() {
+  const t = Date.now();
+  try {
+    const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/data.json?ref=data&t=${t}`,
+      {headers: {Accept: "application/vnd.github.raw"}, cache: "no-store"});
+    if (r.ok) return await r.json();
+  } catch (e) {}
+  const r2 = await fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/data/data.json?t=${t}`, {cache: "no-store"});
+  if (!r2.ok) throw new Error("NET");
+  return await r2.json();
+}
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const f = (v, d=2) => v == null || isNaN(v) ? "—" : Number(v).toLocaleString("tr-TR", {minimumFractionDigits:d, maximumFractionDigits:d});
+const sg = (v, d=2) => v == null ? "—" : (v > 0 ? "+" : "") + f(v, d);
+const cl = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "dn" : "";
+const tm = ms => ms ? new Date(ms).toLocaleString("tr-TR", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"}) : "—";
+const px = v => v == null ? "—" : (v >= 100 ? f(v, 2) : v >= 1 ? f(v, 4) : Number(v).toPrecision(4));
+const sym = s => esc(String(s || "").replace("_USDT", ""));
+const dir = d => d === "LONG" ? '<span class="up">LONG ↑</span>' : '<span class="dn">SHORT ↓</span>';
+const EXIT = {STOP:"Stop", TARGET:"Hedef", TAKE_PROFIT:"Hedef", SIGNAL:"Erken çıkış (sinyal)", TIME:"Süre doldu", TIMEOUT:"Süre doldu",
+  TRAIL:"İz süren stop", TRAILING:"İz süren stop", BREAKEVEN:"Başa baş", MANUAL:"Elle", KILL:"Acil durdurma"};
+
+function render(d) {
+  const age = (Date.now() - d.gen_ms) / 60000;
+  const eng = Object.values(d.engines || {}), up = eng.filter(s => s === "RUNNING").length;
+  $("#upd").textContent = "Son veri: " + new Date(d.gen_ms).toLocaleString("tr-TR") + (age > 1 ? ` (${Math.round(age)} dk önce)` : "");
+  const live = age < 15 && up >= eng.length - 1;
+  $("#pills").innerHTML = `<span class="pill ${live ? "ok" : "bad"}">${live ? "● Sistem çalışıyor" : "● Veri gelmiyor / sistem kapalı olabilir"}</span>
+    <span class="pill">${up}/${eng.length} motor</span><span class="pill warn">Sanal işlem${d.mode && d.mode !== "paper" ? " (" + esc(d.mode) + ")" : ""}</span>`;
+  const F = d.futures || {}, S = d.spot || {};
+  const ret = F.start_capital ? (F.equity_live / F.start_capital - 1) * 100 : null;
+  const tday = d.trial && d.trial.start_ms ? Math.floor((Date.now() - d.trial.start_ms) / 86400000) + 1 : null;
+  $("#kpi").innerHTML = [
+    ["Vadeli sermaye", f(F.equity_live) + " $", ""], ["Toplam getiri", sg(ret) + " %", cl(ret)],
+    ["Bugün", sg(F.day_pnl) + " $", cl(F.day_pnl)], ["Kapanan işlem", (F.closed_count ?? "—") + (F.win_rate != null ? ` · %${Math.round(F.win_rate * 100)} kârlı` : ""), ""],
+    ["Açık işlem", (F.open_count || 0) + (S.open_count ? " + " + S.open_count + " spot" : ""), ""],
+    ["Spot sermaye", f(S.equity_live) + " $", ""], ["Deneme günü", tday ? tday + (d.trial.planned_days ? " / " + d.trial.planned_days : "") : "—", ""]
+  ].map(([k, v, c]) => `<div class="card"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join("");
+  // sermaye egrisi
+  const e = d.equity || [];
+  if (e.length > 1) {
+    const ys = e.map(p => p[1]), mn = Math.min(...ys), mx = Math.max(...ys), rg = mx - mn || 1;
+    const pts = e.map((p, i) => `${(i / (e.length - 1) * 600).toFixed(1)},${(112 - (p[1] - mn) / rg * 104).toFixed(1)}`).join(" ");
+    const c = ys[ys.length - 1] >= ys[0] ? "var(--up)" : "var(--dn)";
+    $("#eq").innerHTML = `<polyline fill="none" stroke="${c}" stroke-width="2" points="${pts}"/>
+      <text x="4" y="12" fill="#8b98a5" font-size="11">${f(mx, 0)} $</text><text x="4" y="118" fill="#8b98a5" font-size="11">${f(mn, 0)} $</text>`;
+  } else $("#eq").innerHTML = `<text x="8" y="60" fill="#8b98a5" font-size="13">Henüz yeterli veri yok</text>`;
+  const P = d.positions || [];
+  $("#open").innerHTML = P.length ? `<table><tr><th>Coin</th><th>Yön</th><th class="r">Giriş</th><th class="r">Stop</th><th class="r">Hedef</th><th class="r">Anlık K/Z</th><th>Açılış</th></tr>` +
+    P.map(p => `<tr><td><b>${sym(p.symbol)}</b> <span class="dim">${p.market === "SPOT" ? "spot" : "vadeli"}</span></td><td>${dir(p.direction)}</td>
+      <td class="r">${px(p.entry_price)}</td><td class="r">${px(p.stop)}</td><td class="r">${px(p.take_profit)}</td>
+      <td class="r ${cl(p.unrealized)}">${sg(p.unrealized)} $</td><td>${tm(p.opened_ms)}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">Şu an açık işlem yok — program uygun fırsat bekliyor.</div>`;
+  const T = d.trades || [];
+  $("#closed").innerHTML = T.length ? `<table><tr><th>Kapanış</th><th>Coin</th><th>Yön</th><th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th class="r">R</th><th>Neden</th></tr>` +
+    T.map(t => `<tr><td>${tm(t.closed_ms)}</td><td><b>${sym(t.symbol)}</b></td><td>${dir(t.direction)}</td><td class="r">${px(t.entry_price)}</td>
+      <td class="r">${px(t.exit_price)}</td><td class="r ${cl(t.realized_pnl)}">${sg(t.realized_pnl)} $</td><td class="r ${cl(t.r_multiple)}">${sg(t.r_multiple)}</td>
+      <td class="dim">${esc(EXIT[t.exit_reason] || t.exit_reason || "")}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">Henüz kapanan işlem yok.</div>`;
+  const D = (d.days && (d.days.rows || d.days)) || [];
+  const rows = Array.isArray(D) ? D : [];
+  $("#days").innerHTML = rows.length ? `<table><tr><th>Gün</th><th class="r">Net</th><th class="r">Kapanan</th><th class="r">Kârlı</th></tr>` +
+    rows.map(r => { const n = r.net ?? r.realized; const lb = r.day_ms != null ? new Date(r.day_ms).toLocaleDateString("tr-TR", {timeZone:"UTC", weekday:"short", day:"2-digit", month:"short"}) : ""; return `<tr><td>${esc(lb)}</td><td class="r ${cl(n)}">${sg(n)} $</td>
+      <td class="r">${r.closed ?? "—"}</td><td class="r">${r.wins ?? "—"}</td></tr>`; }).join("") + `</table>` : `<div class="empty">Veri yok.</div>`;
+  const pf = (d.perf && d.perf.futures) || {};
+  $("#perf").innerHTML = pf.trades ? `<div class="grid" style="margin:0">` + [
+    ["Kazanma oranı", pf.win_rate != null ? "%" + Math.round(pf.win_rate * 100) : "—"], ["Net", sg(pf.net) + " $"],
+    ["Profit factor", f(pf.profit_factor)], ["İşlem başı ort.", sg(pf.ev_usd) + " $ · " + sg(pf.ev_r) + "R"],
+    ["Ort. kazanç / kayıp", f(pf.avg_win) + " / " + f(pf.avg_loss)], ["En büyük düşüş", pf.max_dd_pct != null ? "%" + f(pf.max_dd_pct, 1) : "—"],
+    ["En uzun zarar serisi", pf.max_loss_streak ?? "—"], ["Ort. süre", pf.avg_hold_h != null ? f(pf.avg_hold_h, 1) + " saat" : "—"],
+    ["Ödenen ücret", f(pf.fees) + " $"]
+  ].map(([k, v]) => `<div><div class="k">${k}</div><div style="font-weight:600">${v}</div></div>`).join("") + `</div>`
+    : `<div class="empty">Henüz işlem yok.</div>`;
+}
+
+async function load(first) {
+  try {
+    const box = await fetchBox();
+    const d = await openBox(box, PW);
+    $("#gate").style.display = "none"; $("#app").style.display = "";
+    render(d);
+    if (first) store.set(PW);
+  } catch (e) {
+    if (e.message === "WRONG") { store.set(null); PW = null; $("#app").style.display = "none"; $("#gate").style.display = ""; $("#err").textContent = "Şifre yanlış."; }
+    else if (first) { $("#err").textContent = "Veri alınamadı, biraz sonra tekrar deneyin."; }
+  }
+}
+async function start(pw) {
+  if (!window.crypto || !crypto.subtle || !window.DecompressionStream) { $("#err").textContent = "Tarayıcınız çok eski; lütfen güncelleyin."; return; }
+  PW = pw; $("#err").textContent = "Açılıyor…";
+  await load(true);
+  if (PW) { $("#err").textContent = ""; clearInterval(TIMER); TIMER = setInterval(() => load(false), 120000); }
+}
+$("#go").onclick = () => $("#pw").value && start($("#pw").value);
+$("#pw").onkeydown = e => { if (e.key === "Enter") $("#go").click(); };
+$("#out").onclick = () => { store.set(null); location.reload(); };
+const saved = store.get(); if (saved) start(saved);
+</script>
+</body>
+</html>
