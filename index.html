@@ -1,187 +1,1364 @@
 <!DOCTYPE html>
-<html lang="tr">
-<head>
+<html lang="tr" translate="no">
+<head><meta name="robots" content="noindex, nofollow"><script>
+/* JORVIS grup sayfasi: panelin aynisi, SALT OKUNUR. Panelin /api/... istekleri sifreli paketten cevaplanir. */
+(function () {
+  const OWNER = "merdal031-oss", REPO = "jorvis-trade", EVERY = 120000;
+  const enc = new TextEncoder(), b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const realFetch = window.fetch.bind(window);
+  let BUNDLE = null, PW = null, KEYS = null, KS = null, readyRes;
+  const READY = new Promise(r => { readyRes = r; });
+  const store = { get() { try { return localStorage.getItem("jv_pw"); } catch (e) { return null; } },
+    set(v) { try { v ? localStorage.setItem("jv_pw", v) : localStorage.removeItem("jv_pw"); } catch (e) {} } };
+
+  async function derive(pw, salt, it) {
+    const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt, iterations: it}, base, 512));
+    const ek = await crypto.subtle.importKey("raw", bits.slice(0, 32), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+    const mk = await crypto.subtle.importKey("raw", bits.slice(32), {name: "HMAC", hash: "SHA-256"}, false, ["sign", "verify"]);
+    return {ek, mk};
+  }
+  async function openBox(box, pw) {
+    const salt = b64(box.salt), nonce = b64(box.nonce), ct = b64(box.ct), tag = b64(box.tag);
+    const k = box.salt + ":" + box.it + ":" + pw;
+    if (KS !== k) { KEYS = await derive(pw, salt, box.it); KS = k; }
+    const msg = new Uint8Array(salt.length + nonce.length + ct.length); msg.set(salt); msg.set(nonce, salt.length); msg.set(ct, salt.length + nonce.length);
+    if (!await crypto.subtle.verify("HMAC", KEYS.mk, tag, msg)) throw new Error("WRONG");
+    const nb = Math.ceil(ct.length / 32), pt = new Uint8Array(ct.length);
+    for (let s = 0; s < nb; s += 512) {
+      const jobs = [];
+      for (let i = s; i < Math.min(nb, s + 512); i++) { const m = new Uint8Array(20); m.set(nonce); new DataView(m.buffer).setUint32(16, i); jobs.push(crypto.subtle.sign("HMAC", KEYS.ek, m)); }
+      const ks = await Promise.all(jobs);
+      for (let j = 0; j < ks.length; j++) { const blk = new Uint8Array(ks[j]), off = (s + j) * 32; for (let q = 0; q < 32 && off + q < ct.length; q++) pt[off + q] = ct[off + q] ^ blk[q]; }
+    }
+    const ds = new Blob([pt]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return JSON.parse(await new Response(ds).text());
+  }
+  async function fetchBox() {
+    const t = Date.now();
+    try {
+      const r = await realFetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/data.json?ref=data&t=${t}`, {headers: {Accept: "application/vnd.github.raw"}, cache: "no-store"});
+      if (r.ok) return await r.json();
+    } catch (e) {}
+    const r2 = await realFetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/data/data.json?t=${t}`, {cache: "no-store"});
+    if (!r2.ok) throw new Error("NET");
+    return await r2.json();
+  }
+  const J = (o, st) => new Response(JSON.stringify(o), {status: st || 200, headers: {"Content-Type": "application/json"}});
+  window.fetch = async function (u, opt) {
+    const s = typeof u === "string" ? u : (u && u.url) || "";
+    if (!s.startsWith("/api/")) return realFetch(u, opt);
+    if (opt && opt.method && opt.method.toUpperCase() !== "GET") return J({error: "Bu sayfa yalniz izleme icindir"}, 403);
+    await READY;
+    const url = new URL(s, location.href), p = url.pathname, B = BUNDLE || {};
+    let body = null;
+    if (p === "/api/ui") body = B.ui;
+    else if (p === "/api/overview") body = B.overview;
+    else if (p === "/api/news") body = B.news;
+    else if (p === "/api/reminders") body = B.reminders;
+    else if (p === "/api/settings/risk") body = B.settings;
+    else if (p === "/api/symbol") body = (B.symbols || {})[url.searchParams.get("market") + "|" + url.searchParams.get("symbol")];
+    return body == null ? J({}, 404) : J(body);
+  };
+
+  function bar() {
+    let el = document.getElementById("jvBar");
+    if (!el) {
+      el = document.createElement("div"); el.id = "jvBar";
+      el.style.cssText = "position:sticky;top:0;z-index:99998;background:#1c1609;color:#f3d9a4;border-bottom:1px solid #6b5320;font:12px system-ui,sans-serif;padding:6px 10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap";
+      document.body.prepend(el);
+    }
+    const g = BUNDLE ? BUNDLE.gen_ms : null, age = g ? Math.round((Date.now() - g) / 60000) : null;
+    const ok = age != null && age < 15;
+    el.innerHTML = `<b>👁 SALT OKUNUR</b><span>${ok ? "🟢" : "🔴"} Son veri: ${g ? new Date(g).toLocaleString("tr-TR") : "—"}${age > 1 ? " (" + age + " dk önce)" : ""}</span>` +
+      `<span>Sanal (kâğıt) işlem · yatırım tavsiyesi değildir · kazanç garantisi yoktur</span>` +
+      `<button id="jvOut" style="margin-left:auto;background:#243042;color:#e6edf3;border:0;border-radius:6px;padding:3px 10px;cursor:pointer">Çıkış</button>`;
+    document.getElementById("jvOut").onclick = () => { store.set(null); location.reload(); };
+  }
+  function gate(msg) {
+    let g = document.getElementById("jvGate");
+    if (!g) {
+      g = document.createElement("div"); g.id = "jvGate";
+      g.style.cssText = "position:fixed;inset:0;z-index:99999;background:#0b0f14;color:#e6edf3;display:flex;align-items:center;justify-content:center;font:15px system-ui,sans-serif";
+      g.innerHTML = `<div style="width:min(360px,90vw);text-align:center"><div style="font-size:22px;font-weight:700;margin-bottom:4px">🤖 <span style="color:#f5b041">JORVIS</span> takip</div>
+        <div style="color:#8b98a5;font-size:13px">Sanal (kâğıt) işlem paneli — grup şifresiyle açılır</div>
+        <input id="jvPw" type="password" placeholder="Şifre" autocomplete="current-password" style="width:100%;padding:12px;border-radius:8px;border:1px solid #1f2a37;background:#0e141b;color:#e6edf3;font-size:16px;margin:14px 0">
+        <button id="jvGo" style="padding:10px 18px;border-radius:8px;border:0;background:#f5b041;color:#111;font-weight:700;font-size:15px;cursor:pointer">Aç</button>
+        <div id="jvErr" style="color:#ff5c5c;min-height:22px;margin-top:10px"></div></div>`;
+      document.body.appendChild(g);
+      document.getElementById("jvGo").onclick = () => { const v = document.getElementById("jvPw").value; if (v) start(v); };
+      document.getElementById("jvPw").onkeydown = e => { if (e.key === "Enter") document.getElementById("jvGo").click(); };
+    }
+    g.style.display = "flex";
+    document.getElementById("jvErr").textContent = msg || "";
+  }
+  async function load(first) {
+    const box = await fetchBox();
+    BUNDLE = await openBox(box, PW);
+    if (first) store.set(PW);
+    bar();
+  }
+  async function start(pw) {
+    if (!window.crypto || !crypto.subtle || !window.DecompressionStream) { gate("Tarayıcınız çok eski; lütfen güncelleyin."); return; }
+    PW = pw; gate("Açılıyor…");
+    try { await load(true); }
+    catch (e) { store.set(null); gate(e.message === "WRONG" ? "Şifre yanlış." : "Veri alınamadı, biraz sonra tekrar deneyin."); return; }
+    document.getElementById("jvGate").style.display = "none";
+    readyRes();
+    setInterval(() => load(false).catch(() => bar()), EVERY);
+    setInterval(bar, 30000);
+  }
+  document.addEventListener("DOMContentLoaded", () => { const s = store.get(); if (s) start(s); else gate(""); });
+})();
+
+</script>
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
-<title>JORVIS — sanal işlem takibi</title>
+<title>JORVIS CORE</title>
 <style>
-:root{--bg:#0b0f14;--card:#121923;--line:#1f2a37;--tx:#e6edf3;--dim:#8b98a5;--up:#2ecc71;--dn:#ff5c5c;--acc:#f5b041}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-.wrap{max-width:980px;margin:0 auto;padding:14px}
-h1{font-size:18px;margin:4px 0 2px;letter-spacing:.5px}h1 b{color:var(--acc)}
-.sub{color:var(--dim);font-size:12px}
-.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line);margin-right:6px}
-.ok{color:var(--up);border-color:#1e5e3a}.bad{color:var(--dn);border-color:#6b2a2a}.warn{color:var(--acc);border-color:#6b5320}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.k{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.6px}.v{font-size:20px;font-weight:600;margin-top:2px}
-.up{color:var(--up)}.dn{color:var(--dn)}.dim{color:var(--dim)}
-section{margin:14px 0}section h2{font-size:13px;color:var(--acc);text-transform:uppercase;letter-spacing:.8px;margin:0 0 6px}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
-th{color:var(--dim);font-weight:500;font-size:11px}td.r,th.r{text-align:right}
-.scroll{overflow-x:auto}
-.warnbox{border:1px solid #6b5320;background:#1c1609;color:#f3d9a4;border-radius:10px;padding:10px 12px;font-size:12px;margin-top:16px}
-#gate{max-width:360px;margin:12vh auto;text-align:center}
-#gate input{width:100%;padding:12px;border-radius:8px;border:1px solid var(--line);background:#0e141b;color:var(--tx);font-size:16px;margin:12px 0}
-#gate button,.btn{padding:10px 16px;border-radius:8px;border:0;background:var(--acc);color:#111;font-weight:600;font-size:15px;cursor:pointer}
-.btn.small{padding:4px 10px;font-size:12px;background:#243042;color:var(--tx)}
-#err{color:var(--dn);min-height:20px}
-svg{width:100%;height:120px;display:block}
-.empty{color:var(--dim);padding:6px 0}
+:root{
+  --bg:#05070d;--panel:#0a0f1a;--panel2:#0d1422;--line:#16243a;--text:#cfe3ff;--dim:#6f86a6;
+  --cyan:#22e6ff;--green:#22ff9a;--red:#ff3d6e;--amber:#ffc23d;--violet:#a875ff;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--mono)}
+body{background:radial-gradient(1200px 600px at 10% -10%,#0b2238 0%,transparent 60%),radial-gradient(900px 500px at 110% 0%,#1d0d33 0%,transparent 55%),var(--bg);min-height:100vh}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 18px;border-bottom:1px solid var(--line);background:rgba(5,9,16,.85);position:sticky;top:0;z-index:5;backdrop-filter:blur(6px)}
+.brand{font-weight:700;letter-spacing:.18em;color:var(--cyan);text-shadow:0 0 12px rgba(34,230,255,.6);font-size:16px}
+.sub{color:var(--dim);font-size:11px}
+.mode{border:1px solid var(--amber);color:var(--amber);padding:3px 8px;border-radius:3px;font-size:11px;letter-spacing:.08em;box-shadow:0 0 10px rgba(255,194,61,.25) inset}
+.spacer{flex:1}
+.pill{display:inline-flex;gap:6px;align-items:center;padding:3px 9px;border:1px solid var(--line);border-radius:20px;font-size:11px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.ok .dot{background:var(--green);box-shadow:0 0 8px var(--green)}
+.bad .dot{background:var(--red);box-shadow:0 0 8px var(--red)}
+.warn .dot{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+select{background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:4px 6px;font:inherit;border-radius:3px}
+#clock{color:var(--cyan);font-size:14px}
+main{display:grid;gap:12px;padding:12px;grid-template-columns:minmax(330px,1.05fr) minmax(420px,1.6fr) minmax(330px,1.1fr)}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.panel{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:6px;position:relative;overflow:hidden}
+.panel::before{content:"";position:absolute;inset:0 0 auto 0;height:1px;background:linear-gradient(90deg,transparent,var(--cyan),transparent);opacity:.6}
+.ph{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+.ph b{color:var(--text);font-weight:600}
+.pb{padding:8px 12px}
+table{width:100%;border-collapse:collapse}
+th{color:var(--dim);font-weight:400;text-align:right;font-size:10px;padding:4px 4px;border-bottom:1px solid var(--line);text-transform:uppercase;letter-spacing:.06em}
+td{text-align:right;padding:4px 4px;border-bottom:1px solid rgba(22,36,58,.5);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+tr.sel td{background:rgba(34,230,255,.08)}
+tbody tr{cursor:pointer}
+tbody tr:hover td{background:rgba(34,230,255,.05)}
+.up{color:var(--green)}.dn{color:var(--red)}.dim{color:var(--dim)}
+.tag{display:inline-block;font-size:9px;padding:1px 5px;border-radius:2px;border:1px solid var(--line);color:var(--dim);margin-right:3px;letter-spacing:.05em}
+.tag.CANDIDATE{color:var(--cyan);border-color:rgba(34,230,255,.4)}
+.tag.CONTEXT{color:var(--violet);border-color:rgba(168,117,255,.4)}
+.tag.MACRO{color:var(--amber);border-color:rgba(255,194,61,.4)}
+.tag.USER{color:var(--green);border-color:rgba(34,255,154,.4)}
+.scroll{max-height:420px;overflow:auto}
+.scroll::-webkit-scrollbar{width:6px}.scroll::-webkit-scrollbar-thumb{background:var(--line)}
+canvas{display:block;width:100%}
+.tabs{display:flex;gap:4px;margin-left:auto}
+.tabs button{background:transparent;border:1px solid var(--line);color:var(--dim);font:inherit;font-size:10px;padding:2px 7px;border-radius:3px;cursor:pointer}
+#alerts{margin:8px 12px 0;border-radius:4px;font-size:12px}
+#alerts .al{display:flex;gap:8px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:4px;margin-bottom:4px}
+#alerts .al.crit{border-color:var(--red);background:rgba(255,80,80,.10)}
+#alerts .al.warn{border-color:var(--amber);background:rgba(255,190,60,.07)}
+#alerts .al.info{opacity:.75}
+#alerts .al .tm{margin-left:auto;font-size:10px;color:var(--dim)}
+#rem{margin:8px 12px 0;border:1px solid var(--amber);border-radius:4px;background:rgba(255,190,60,.06);font-size:12px}
+#rem .rh{display:flex;align-items:center;gap:10px;padding:6px 10px;cursor:pointer}
+#rem .rl{padding:0 10px 8px;display:none}
+#rem.open .rl{display:block}
+#rem .ri{display:flex;align-items:center;gap:8px;padding:3px 0;border-top:1px dashed var(--line)}
+#rem .ri.done{opacity:.45}
+#rem .ri .tx{flex:1}
+#rem .ri button{background:transparent;border:1px solid var(--line);color:var(--dim);font:inherit;font-size:10px;padding:1px 7px;border-radius:3px;cursor:pointer}
+.setf{display:grid;grid-template-columns:1fr auto;gap:5px 8px;align-items:center;font-size:11px}
+.setf label{color:var(--dim)}
+.setf input[type=number],.setf input[type=text],.setf select{width:110px;background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:3px 5px;font:inherit;border-radius:3px}
+.setf .off{opacity:.4}
+.btn{background:transparent;border:1px solid var(--cyan);color:var(--cyan);font:inherit;padding:4px 12px;border-radius:3px;cursor:pointer}
+.btn:disabled{opacity:.4;cursor:default}
+.setmsg{font-size:11px;margin-top:6px}
+.tabs button.on{color:var(--cyan);border-color:var(--cyan);box-shadow:0 0 8px rgba(34,230,255,.3)}
+.big{font-size:22px;color:var(--text)}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.kv div{background:rgba(0,0,0,.2);border:1px solid var(--line);border-radius:4px;padding:6px 8px}
+.kv span{display:block;color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.08em}
+.macro{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+.macro div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--line);border-radius:4px;background:rgba(0,0,0,.2)}
+.macro div b{font-weight:600}.macro div small{color:var(--dim);font-size:9px;margin-left:3px}
+.gauge{display:flex;align-items:center;gap:8px;margin:5px 0}
+.gauge .n{width:70px}.gauge .bar{flex:1;height:8px;background:rgba(255,255,255,.04);border-radius:4px;position:relative}
+.gauge .bar i{position:absolute;top:0;bottom:0;border-radius:4px}
+.gauge .bar::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--dim)}
+.gauge .v{width:46px;text-align:right}
+.news{padding:7px 12px;border-bottom:1px solid rgba(22,36,58,.6)}
+.news.urgent{background:linear-gradient(90deg,rgba(255,61,110,.14),transparent);border-left:2px solid var(--red)}
+.news a{color:var(--text);text-decoration:none}.news a:hover{color:var(--cyan)}
+.news .meta{color:var(--dim);font-size:10px;margin-top:3px}
+.badge{font-size:9px;padding:1px 5px;border-radius:2px;background:var(--red);color:#fff;margin-right:5px;letter-spacing:.06em}
+.coin{color:var(--cyan);margin-right:4px}
+.topic{color:var(--violet);margin-right:4px}
+.soon{color:var(--dim);font-size:12px;padding:16px 12px;text-align:center;border:1px dashed var(--line);margin:10px 12px;border-radius:4px}
+.tt{width:100%;font-size:12px}.tt td,.tt th{padding:3px 4px}
+.reg{font-size:9px;padding:1px 5px;border-radius:2px;border:1px solid var(--line)}
+.reg.TREND_UP{color:var(--green);border-color:rgba(34,255,154,.5)}.reg.TREND_DOWN{color:var(--red);border-color:rgba(255,61,110,.5)}
+.reg.VOLATILE{color:var(--amber);border-color:rgba(255,194,61,.5)}.reg.SQUEEZE{color:var(--violet);border-color:rgba(168,117,255,.5)}
+.dbadge{font-size:12px;padding:2px 10px;border-radius:3px;border:1px solid var(--line);letter-spacing:.08em;font-weight:700}
+.dbadge.LONG{color:#05070d;background:var(--green);box-shadow:0 0 12px rgba(34,255,154,.5)}
+.dbadge.SHORT{color:#fff;background:var(--red);box-shadow:0 0 12px rgba(255,61,110,.5)}
+.dbadge.KAPAT{color:#05070d;background:var(--amber)}.dbadge.BEKLE{color:var(--dim)}
+.cbar{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:11px}.cbar .n{width:120px;color:var(--dim)}
+.cbar .bar{flex:1;height:6px;background:rgba(255,255,255,.04);border-radius:3px;position:relative}
+.cbar .bar::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--dim)}
+.cbar .bar i{position:absolute;top:0;bottom:0;border-radius:3px}.cbar .v{width:44px;text-align:right}
+.rsn{font-size:12px;margin:6px 0;color:var(--text)}
+.empty{color:var(--dim);padding:10px 0;text-align:center}
+#lost{display:none;position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:var(--red);color:#fff;padding:6px 14px;border-radius:4px;z-index:9}
+@media(max-width:1200px){main{grid-template-columns:1fr 1fr}.col.c3{grid-column:1/-1}.sub{display:none}}
+@media(max-width:800px){main{grid-template-columns:1fr}header{flex-wrap:wrap}}
+/* ===== HUD (ust gorunum) ===== */
+.dres{display:grid;grid-template-columns:minmax(260px,1fr) minmax(260px,1fr) 2.2fr;gap:0}
+.dres>div{padding:10px 14px;border-right:1px solid #12263d}.dres>div:last-child{border-right:0}
+.dres .big{font-size:34px;font-weight:700;line-height:1.1}.dres .lbl{font-size:10px;letter-spacing:.16em;color:var(--dim);text-transform:uppercase}
+.dres .ex{font-size:11px;margin-top:4px;line-height:1.5}
+.dtab td,.dtab th{font-size:11px;padding:3px 6px}.dtab .bar{display:inline-block;height:8px;vertical-align:middle}
+@media(max-width:1200px){.dres{grid-template-columns:1fr}}
+
+#hud{padding:10px 12px 0;display:flex;flex-direction:column;gap:10px}
+.hbar{display:flex;align-items:stretch;gap:0;border:1px solid #1b3550;background:rgba(6,12,22,.9)}
+.hbadge{background:#1662ff;color:#fff;font-weight:800;display:flex;align-items:center;padding:0 12px;font-size:18px;letter-spacing:.04em}
+.htitle{padding:6px 14px;border-right:1px solid #1b3550}
+.htitle b{color:#fff;letter-spacing:.12em;font-size:15px}.htitle b i{color:var(--cyan);font-style:normal}
+.htitle small{display:block;color:var(--dim);font-size:9px;letter-spacing:.18em}
+.hstat{padding:6px 14px;border-right:1px solid #1b3550;min-width:96px}
+.hstat small{display:block;color:var(--dim);font-size:9px;letter-spacing:.14em;text-transform:uppercase}
+.hstat b{font-size:15px;color:#fff}
+.hclock{margin-left:auto;padding:6px 14px;text-align:right}
+.hclock b{color:#fff;font-size:16px;letter-spacing:.06em}.hclock .paper{display:inline-block;margin-top:2px;background:var(--red);color:#fff;font-size:9px;padding:1px 6px;letter-spacing:.12em}
+.hfeed{display:flex;border:1px solid #1b3550;background:rgba(6,12,22,.9);overflow:hidden;height:24px;align-items:center}
+.hfeed .lab{background:var(--red);color:#fff;font-size:10px;font-weight:700;letter-spacing:.14em;padding:0 10px;height:100%;display:flex;align-items:center;white-space:nowrap}
+.hfeed .trk{flex:1;overflow:hidden;white-space:nowrap;position:relative}
+.hfeed .trk span{display:inline-block;padding-left:100%;animation:hmq 70s linear infinite;font-size:11px;letter-spacing:.06em;color:#bcd3f0}
+.hfeed .trk span:hover{animation-play-state:paused}
+@keyframes hmq{from{transform:translateX(0)}to{transform:translateX(-100%)}}
+.hrow{display:grid;gap:10px}
+.hrow1{grid-template-columns:minmax(260px,1fr) minmax(360px,1.5fr) minmax(320px,1.4fr)}
+.hrow3{grid-template-columns:minmax(420px,1.5fr) minmax(360px,1fr)}
+.hp{border:1px solid #1b3550;background:linear-gradient(180deg,rgba(10,20,34,.95),rgba(6,11,20,.95));position:relative;min-width:0}
+.hp::after{content:"";position:absolute;right:-1px;top:-1px;width:10px;height:10px;border-top:1px solid var(--cyan);border-right:1px solid var(--cyan)}
+.hh{display:flex;align-items:baseline;gap:8px;padding:6px 10px 5px;border-bottom:1px solid #12263d}
+.hh b{color:#e6f2ff;font-size:11px;letter-spacing:.16em;text-transform:uppercase}.hh b::before{content:"◆ ";color:var(--cyan)}
+.hh small{color:var(--dim);font-size:10px;letter-spacing:.02em}
+.hh .r{margin-left:auto;font-size:10px;color:var(--dim);white-space:nowrap}
+.hb{padding:8px 10px}.hp canvas{width:100%;display:block}
+.wbig{font-size:38px;font-weight:700;line-height:1.05;letter-spacing:.01em}
+.wbig.up{color:var(--green);text-shadow:0 0 18px rgba(34,255,154,.35)}.wbig.dn{color:var(--red);text-shadow:0 0 18px rgba(255,61,110,.35)}
+.wgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;margin-top:8px}
+.wgrid small{display:block;color:var(--dim);font-size:9px;letter-spacing:.12em;text-transform:uppercase}.wgrid b{font-size:14px;color:#fff}
+.hint{color:var(--dim);font-size:10px;line-height:1.35}
+.crit{display:grid;grid-template-columns:120px 1fr 74px;gap:6px;align-items:center;font-size:11px;margin:3px 0}
+.crit .bar{height:6px;background:#0f1d30;position:relative;border-radius:1px}.crit .bar i{position:absolute;left:0;top:0;bottom:0}
+.crit .v{text-align:right}
+.shell{display:grid;grid-template-columns:240px 1fr 330px;gap:10px;padding:8px 10px}
+.spk{border:1px solid #16304a;margin-bottom:7px;padding:5px 7px 3px;background:rgba(8,16,28,.8);border-left-width:3px}
+.spk .t{display:flex;justify-content:space-between;align-items:baseline}
+.spk .t span{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#cfe3ff}.spk .t b{font-size:13px}
+.spk small{display:block;color:var(--dim);font-size:9px}
+.spk canvas{width:100%;display:block}
+#sphere{width:100%;display:block;cursor:crosshair}
+.sphwrap{position:relative}
+.sphtip{position:absolute;pointer-events:none;background:rgba(5,10,18,.95);border:1px solid var(--cyan);padding:4px 8px;font-size:11px;display:none;white-space:nowrap;z-index:3}
+.sphleg{display:flex;gap:12px;justify-content:center;font-size:10px;color:var(--dim);flex-wrap:wrap}
+.sphleg i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle}
+.orb{border:1px solid #16304a;border-left-width:3px;padding:5px 8px;margin-bottom:6px;background:rgba(8,16,28,.8);cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:0 8px}
+.orb:hover{border-color:var(--cyan)}
+.orb b{font-size:12px;color:#fff}.orb .v{font-size:14px;font-weight:700;text-align:right}
+.orb small{color:var(--dim);font-size:9px;grid-column:1/-1}
+.orb .rbar{grid-column:1/-1;height:3px;background:#0f1d30;margin-top:3px;position:relative}.orb .rbar i{position:absolute;top:0;bottom:0}
+.osec{font-size:9px;letter-spacing:.16em;color:var(--dim);text-transform:uppercase;margin:4px 0}
+.tape td,.tape th{font-size:11px;padding:3px 4px}.tape tr{cursor:pointer}.tape tr:hover td{background:rgba(34,230,255,.06)}
+.tfoot{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}
+.tfoot div{border:1px solid #16304a;padding:4px 6px}.tfoot small{display:block;color:var(--dim);font-size:9px;letter-spacing:.1em;text-transform:uppercase}.tfoot b{font-size:13px}
+.stk{display:grid;grid-template-columns:110px 1fr 46px;gap:6px;align-items:center;font-size:11px;margin:2px 0}
+.stk .bar{height:9px;background:#0f1d30;position:relative}.stk .bar::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:#2a4565}
+.stk .bar i{position:absolute;top:0;bottom:0}
+.stsum{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.stsum div{border:1px solid #16304a;padding:4px 6px;text-align:center}.stsum small{display:block;font-size:9px;color:var(--dim);letter-spacing:.1em}.stsum b{font-size:16px}
+.hsep{border:0;border-top:1px dashed #1b3550;margin:12px 12px 0}
+.hdetail{padding:6px 14px 0;color:var(--dim);font-size:10px;letter-spacing:.16em;text-transform:uppercase}
+@media(max-width:1200px){.hrow1,.hrow3{grid-template-columns:1fr}.shell{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
-<div id="gate">
-  <h1>🤖 <b>JORVIS</b> takip</h1>
-  <div class="sub">Sanal (kâğıt) işlem kaydı — grup şifresiyle açılır</div>
-  <input id="pw" type="password" placeholder="Şifre" autocomplete="current-password">
-  <button id="go">Aç</button>
-  <div id="err"></div>
-</div>
-<div class="wrap" id="app" style="display:none">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-    <div><h1>🤖 <b>JORVIS CORE</b> — sanal işlem takibi</h1><div class="sub" id="upd"></div></div>
-    <button class="btn small" id="out">Çıkış</button>
+<header>
+  <div><div class="brand">JORVIS CORE</div><div class="sub" data-t="subtitle"></div></div>
+  <div class="mode" data-t="mode_paper"></div>
+  <div class="spacer"></div>
+  <span class="pill" id="eng-market"><span class="dot"></span><span data-t="market_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-news"><span class="dot"></span><span data-t="news_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-tech"><span class="dot"></span><span data-t="tech_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-dec"><span class="dot"></span><span data-t="decision_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-risk"><span class="dot"></span><span data-t="risk_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-exec"><span class="dot"></span><span data-t="exec_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-learn"><span class="dot"></span><span data-t="learn_engine"></span>: <b class="st"></b></span>
+  <span class="pill" id="eng-orc"><span class="dot"></span><span data-t="orchestrator"></span>: <b class="st"></b></span>
+  <span class="pill" id="usSess"><span class="dot"></span><span data-t="us_session"></span>: <b class="st">—</b></span>
+  <span class="pill" id="mStruct" title=""><span data-t="ms_label"></span>: <b class="st">—</b></span>
+  <label><span data-t="lang"></span> <select id="lang"></select></label>
+  <div id="clock"></div>
+</header>
+<div id="alerts" style="display:none"></div>
+<div id="rem" style="display:none"><div class="rh" id="remHead"></div><div class="rl" id="remList"></div></div>
+
+<section id="hud">
+  <div class="hbar">
+    <div class="hbadge">JV</div>
+    <div class="htitle"><b>JORVIS <i>//</i> <span data-t="h_title"></span></b><small data-t="h_sub"></small></div>
+    <div class="hstat"><small>BTC perp</small><b id="hBtc">—</b></div>
+    <div class="hstat"><small data-t="h_equity_fut"></small><b id="hEq">—</b></div>
+    <div class="hstat"><small data-t="h_daypnl"></small><b id="hDay">—</b></div>
+    <div class="hstat" style="border-left:2px solid var(--cyan)"><small data-t="h_sp_top"></small><b id="hSpot">—</b></div>
+    <div class="hstat"><small data-t="h_openrisk"></small><b id="hRisk">—</b></div>
+    <div class="hstat"><small data-t="h_trial"></small><b id="hTrial">—</b></div>
+    <div class="hstat"><small data-t="h_model"></small><b id="hModel">—</b></div>
+    <div class="hclock"><b id="hUtc">—</b><br><span class="paper" data-t="h_paper"></span></div>
   </div>
-  <div style="margin-top:8px" id="pills"></div>
-  <div class="grid" id="kpi"></div>
-  <section><h2>Sermaye (son 14 gün)</h2><div class="card"><svg id="eq" viewBox="0 0 600 120" preserveAspectRatio="none"></svg></div></section>
-  <section><h2>Açık işlemler</h2><div class="card scroll" id="open"></div></section>
-  <section><h2>Kapanan işlemler</h2><div class="card scroll" id="closed"></div></section>
-  <section><h2>Gün gün sonuç</h2><div class="card scroll" id="days"></div></section>
-  <section><h2>Performans</h2><div class="card" id="perf"></div></section>
-  <div class="warnbox">⚠️ Bu sayfa <b>sanal (kâğıt) işlemleri</b> gösterir; gerçek para kullanılmaz. Yatırım tavsiyesi değildir.
-    Geçmiş sonuç geleceği göstermez, kazanç garantisi yoktur. Kaldıraçlı işlemler sermayenin tamamını kaybettirebilir.
-    Ücret, fonlama ve kayma sonuçlara dahildir.</div>
-  <div class="sub" style="margin:10px 0 30px">Sayfa 2 dakikada bir kendini yeniler. Veri JORVIS'ten birkaç dakika gecikmeli gelebilir.</div>
-</div>
+  <div class="hfeed"><div class="lab">● <span data-t="h_feed"></span></div><div class="trk"><span id="hFeed"></span></div></div>
+
+  <div class="hp"><div class="hh"><b data-t="h_days"></b><small data-t="h_days_d"></small><span class="r" data-t="h_days_r"></span></div>
+    <div class="dres"><div><div class="lbl" data-t="h_today"></div><div class="big" id="dToday">—</div><div class="ex" id="dTodayEx"></div></div>
+      <div><div class="lbl" data-t="h_yday"></div><div class="big" id="dYday">—</div><div class="ex" id="dYdayEx"></div></div>
+      <div><div class="scroll" style="max-height:150px"><table class="dtab"><thead><tr><th data-t="h_d_day"></th><th data-t="h_d_net"></th><th></th><th data-t="h_d_real"></th><th data-t="h_d_open"></th><th data-t="h_d_trades"></th><th data-t="h_d_eq"></th></tr></thead><tbody id="dTab"></tbody></table></div></div></div></div>
+
+  <div class="hp"><div class="hh"><b data-t="h_sp"></b><small data-t="h_sp_d"></small><span class="r" id="spState"></span></div>
+    <div class="dres" style="grid-template-columns:minmax(260px,1fr) minmax(260px,1.2fr) 2fr">
+      <div><div class="lbl" data-t="h_sp_pnl"></div><div class="big" id="spPnl">—</div><div class="ex" id="spEx"></div><canvas id="spEq" height="50" style="margin-top:6px"></canvas></div>
+      <div><div class="lbl" data-t="h_sp_open"></div><div id="spPos"></div><div class="lbl" style="margin-top:8px" data-t="h_sp_dec"></div><div id="spDec" class="ex"></div></div>
+      <div><div class="lbl" data-t="h_sp_trades"></div><div class="scroll" style="max-height:170px"><table class="dtab"><thead><tr><th data-t="h_c_time"></th><th data-t="symbol"></th><th data-t="h_c_state"></th><th data-t="entry"></th><th data-t="h_c_exit"></th><th data-t="h_c_pnl"></th><th>R</th></tr></thead><tbody id="spTab"></tbody></table></div></div>
+    </div></div>
+
+  <div class="hrow hrow1">
+    <div class="hp"><div class="hh"><b data-t="h_wallet"></b><small data-t="h_wallet_d"></small><span class="r" id="hWalletR"></span></div>
+      <div class="hb"><div class="hint" data-t="h_alltime"></div><div class="wbig" id="hPnl">—</div>
+        <div class="hint" id="hPnlSub"></div>
+        <div class="wgrid">
+          <div><small data-t="h_trades"></small><b id="hN">—</b></div><div><small data-t="h_winrate"></small><b id="hWin">—</b></div><div><small data-t="h_avgr"></small><b id="hAvgR">—</b></div>
+          <div><small data-t="h_avghold"></small><b id="hHold">—</b></div><div><small data-t="h_open"></small><b id="hOpen">—</b></div><div><small data-t="h_capital"></small><b id="hCap">—</b></div>
+        </div>
+        <div class="hint" style="margin-top:8px" data-t="h_eq3d"></div><canvas id="hEqC" height="70"></canvas></div></div>
+    <div class="hp"><div class="hh"><b>BTC</b><small data-t="h_btc_d"></small><span class="r" id="hBtcR"></span></div>
+      <div class="hb"><canvas id="hBtcC" height="210"></canvas></div></div>
+    <div class="hp"><div class="hh"><b data-t="h_score"></b><small data-t="h_score_d"></small><span class="r" id="hScR"></span></div>
+      <div class="hb" id="hSc"></div></div>
+  </div>
+
+  <div class="hp"><div class="hh"><b data-t="h_shell"></b><small data-t="h_shell_d"></small><span class="r" id="hShellR"></span></div>
+    <div class="shell">
+      <div><div class="osec" data-t="h_metrics"></div><div id="hSpk"></div></div>
+      <div class="sphwrap"><canvas id="sphere" height="470"></canvas><div class="sphtip" id="sphTip"></div>
+        <div class="sphleg"><span><i style="background:var(--green)"></i><span data-t="h_leg_long"></span></span><span><i style="background:var(--red)"></i><span data-t="h_leg_short"></span></span><span><i style="background:#4b6280"></i><span data-t="h_leg_wait"></span></span><span data-t="h_leg_size"></span><span data-t="h_leg_click"></span></div></div>
+      <div><div class="osec" data-t="h_orbit_pos"></div><div id="hOrbPos"></div><div class="osec" style="margin-top:8px" data-t="h_orbit_ideas"></div><div id="hOrbIdeas"></div></div>
+    </div></div>
+
+  <div class="hrow hrow3">
+    <div class="hp"><div class="hh"><b data-t="h_tape"></b><small data-t="h_tape_d"></small></div>
+      <div class="hb"><div class="scroll" style="max-height:300px"><table class="tape"><thead><tr><th data-t="h_c_time"></th><th data-t="symbol"></th><th data-t="h_c_side"></th><th data-t="h_c_state"></th><th data-t="entry"></th><th data-t="h_c_exit"></th><th data-t="h_c_pnl"></th><th>R</th><th data-t="h_c_dur"></th></tr></thead><tbody id="hTape"></tbody></table></div>
+        <div class="tfoot" id="hTapeF"></div></div></div>
+    <div class="hp"><div class="hh"><b data-t="h_stack"></b><small data-t="h_stack_d"></small><span class="r" id="hStkName" style="color:var(--cyan)"></span></div>
+      <div class="hb"><div id="hStk"></div><div class="stsum" id="hStSum"></div><div class="hint" style="margin-top:6px" data-t="h_stack_note"></div></div></div>
+  </div>
+  <div class="hp"><div class="hh"><b data-t="h_mir"></b><small data-t="h_mir_d"></small><span class="r" id="mirState"></span></div>
+    <div class="hb"><div class="tfoot" id="mirSum" style="grid-template-columns:repeat(6,1fr);margin:0 0 8px"></div>
+      <div class="scroll" style="max-height:220px"><table class="tape"><thead><tr><th data-t="symbol"></th><th data-t="h_c_side"></th><th data-t="h_c_state"></th><th data-t="h_mi_n"></th>
+      <th data-t="h_mi_pe"></th><th data-t="h_mi_te"></th><th data-t="h_mi_se"></th><th data-t="h_mi_stop"></th><th data-t="h_mi_px"></th><th data-t="h_mi_sx"></th><th data-t="h_mi_pnl"></th><th data-t="h_mi_ppnl"></th></tr></thead>
+      <tbody id="mirTab"></tbody></table></div><div class="hint" style="margin-top:6px" data-t="h_mir_note"></div></div></div>
+  <div class="hp"><div class="hh"><b data-t="h_ms"></b><small data-t="h_ms_d"></small><span class="r" id="msWhen"></span></div>
+    <div class="shell" style="grid-template-columns:330px 1fr 330px">
+      <div><div class="osec" data-t="h_ms_why"></div><div id="msWhy"></div><div class="hint" id="msCaught" style="margin-top:6px"></div></div>
+      <div><div class="osec" data-t="h_ms_list"></div><div class="scroll" style="max-height:330px"><table class="tape"><thead><tr><th data-t="h_c_time"></th><th data-t="symbol"></th><th data-t="h_c_side"></th>
+        <th data-t="h_ms_move"></th><th data-t="h_ms_hours"></th><th style="text-align:left" data-t="h_ms_reason"></th><th style="text-align:left" data-t="h_ms_news"></th></tr></thead><tbody id="msTab"></tbody></table></div></div>
+      <div><div class="osec" data-t="h_ms_fair"></div><div id="msFair"></div><div class="hint" style="margin-top:6px" data-t="h_ms_fair_note"></div></div>
+    </div></div>
+  <div class="hp"><div class="hh"><b data-t="h_rc"></b><small data-t="h_rc_d"></small><span class="r" id="rcWhen"></span></div>
+    <div class="hb"><div class="scroll"><table class="tape"><thead><tr><th style="text-align:left" data-t="h_rc_s"></th>
+      <th data-t="h_rc_hn"></th><th data-t="h_rc_hr"></th><th data-t="h_rc_hx"></th><th data-t="h_rc_hh"></th>
+      <th data-t="h_rc_ln"></th><th data-t="h_rc_lw"></th><th data-t="h_rc_lr"></th><th data-t="h_rc_ls"></th><th data-t="h_rc_lx"></th></tr></thead><tbody id="rcTab"></tbody></table></div>
+      <div class="hint" style="margin-top:6px" data-t="h_rc_note"></div>
+      <div style="margin-top:10px"><b data-t="h_ad_title"></b> <span class="dim" style="font-size:10px" id="adWhen"></span>
+      <div class="scroll"><table class="tape"><thead><tr><th style="text-align:left" data-t="h_ad_rule"></th><th data-t="h_ad_state"></th>
+      <th data-t="h_ad_n"></th><th data-t="h_ad_days"></th><th data-t="h_ad_eff"></th><th data-t="h_ad_t"></th></tr></thead><tbody id="adTab"></tbody></table></div>
+      <div class="hint" style="margin-top:6px" data-t="h_ad_note"></div></div></div></div>
+  <div class="hp"><div class="hh"><b data-t="h_sa"></b><small data-t="h_sa_d"></small><span class="r" id="saWhen"></span></div>
+    <div class="hb"><div class="scroll"><table class="tape"><thead><tr><th style="text-align:left" data-t="h_sa_coin"></th>
+      <th data-t="h_sa_move"></th><th data-t="h_sa_start"></th><th style="text-align:left" data-t="h_sa_verdict"></th></tr></thead><tbody id="saTab"></tbody></table></div>
+      <div style="margin-top:10px"><b data-t="h_ni"></b> <span class="dim" style="font-size:10px" id="niWhen"></span>
+      <div class="scroll"><table class="tape"><thead><tr><th style="text-align:left" data-t="h_ni_topic"></th><th data-t="h_ni_n"></th>
+      <th>1 dk</th><th>5 dk</th><th>15 dk</th><th>60 dk</th><th data-t="h_ni_up"></th><th data-t="h_ni_size"></th><th data-t="h_ni_pin"></th></tr></thead><tbody id="niTab"></tbody></table></div>
+      <div style="margin-top:10px"><b data-t="h_ns"></b></div>
+      <div class="scroll"><table class="tape"><thead><tr><th style="text-align:left" data-t="h_ns_src"></th><th data-t="h_ns_delay"></th>
+      <th data-t="h_ns_n"></th><th data-t="h_ns_first"></th></tr></thead><tbody id="nsTab"></tbody></table></div>
+      <div class="hint" style="margin-top:6px" data-t="h_ni_note"></div></div></div></div>
+</section>
+<hr class="hsep"><div class="hdetail" data-t="h_details"></div>
+
+<main>
+  <div class="col">
+    <section class="panel"><div class="ph"><b data-t="watch"></b><span class="dim" id="watchCount"></span></div>
+      <div class="pb scroll" style="max-height:520px"><table><thead><tr>
+        <th data-t="symbol"></th><th data-t="last"></th><th data-t="chg24"></th><th data-t="regime"></th><th data-t="vol24"></th>
+      </tr></thead><tbody id="watch"></tbody></table></div></section>
+    <section class="panel"><div class="ph"><b data-t="macro"></b></div><div class="pb"><div id="macroWarn" style="display:none;color:var(--amber);font-size:11px;margin-bottom:6px"></div><div class="macro" id="macro"></div></div></section>
+    <section class="panel"><div class="ph"><b data-t="compare"></b></div><div class="pb"><table><tbody id="cmp"></tbody></table></div></section>
+  </div>
+
+  <div class="col">
+    <section class="panel"><div class="ph"><b data-t="chart"></b> <span id="selName" style="color:var(--cyan)"></span>
+        <div class="tabs" id="ivTabs"></div></div>
+      <div class="pb"><canvas id="chart" height="360"></canvas></div></section>
+    <section class="panel"><div class="ph"><b data-t="equity_curve"></b><span id="eqLegend" style="margin-left:auto;font-size:10px"></span></div>
+      <div class="pb"><canvas id="eq" height="120"></canvas></div></section>
+    <section class="panel"><div class="ph"><b data-t="flow"></b></div><div class="pb"><canvas id="flow" height="110"></canvas>
+      <div class="kv" style="margin-top:8px"><div><span data-t="oi"></span><b id="oi">—</b></div>
+      <div><span data-t="liq"></span><b id="liq" style="white-space:nowrap">—</b></div><div><span data-t="lsr"></span><b id="lsr">—</b></div></div>
+      <div style="margin-top:8px;font-size:11px"><span data-t="exvol" style="color:var(--dim)"></span> <span id="exvolTot"></span>
+      <div id="exvol" style="margin-top:3px;line-height:1.6">—</div></div></div></section>
+    <section class="panel"><div class="ph"><b data-t="tech"></b> <span id="techName" style="color:var(--cyan)"></span><span id="techMtf" style="margin-left:auto"></span></div>
+      <div class="pb" id="tech"></div></section>
+    <section class="panel"><div class="ph"><b data-t="decision"></b> <span id="decName" style="color:var(--cyan)"></span><span id="decBadge" style="margin-left:auto"></span></div>
+      <div class="pb" id="dec"></div></section>
+    <section class="panel"><div class="ph"><b data-t="risk"></b> / <b data-t="positions_paper"></b><span id="riskFlag" style="margin-left:auto"></span></div>
+      <div class="pb" id="risk"></div></section>
+    <section class="panel"><div class="ph"><b data-t="settings_risk"></b><span class="dim" style="margin-left:auto;font-size:10px" data-t="settings_paper_only"></span></div>
+      <div class="pb"><div class="dim" id="setHelp" style="font-size:10px;margin-bottom:6px"></div><div class="setf" id="setForm"></div>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center"><button class="btn" id="setSave" data-t="settings_save"></button><button class="btn" id="setReset" style="border-color:var(--line);color:var(--dim)" data-t="settings_undo"></button></div>
+      <div class="setmsg" id="setMsg"></div><div class="dim" id="setHist" style="font-size:10px;margin-top:6px"></div></div></section>
+  </div>
+
+  <div class="col c3">
+    <section class="panel"><div class="ph"><b data-t="top_ideas"></b></div><div class="pb"><table><tbody id="ideas"></tbody></table></div></section>
+    <section class="panel"><div class="ph"><b data-t="signals"></b></div><div class="pb"><div class="kv" id="sigStats" style="margin-bottom:8px"></div>
+      <div class="scroll" style="max-height:220px"><table><tbody id="sigs"></tbody></table></div></div></section>
+    <section class="panel"><div class="ph"><b data-t="v2_title"></b><span id="v2Badge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="v2"></div></section>
+    <section class="panel"><div class="ph"><b data-t="learning"></b><span id="learnModels" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="learn"></div></section>
+    <section class="panel"><div class="ph"><b data-t="scorecard"></b><span id="scBadge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="sc"></div></section>
+    <section class="panel"><div class="ph"><b data-t="pf_title"></b></div><div class="pb" id="perf"></div></section>
+    <section class="panel"><div class="ph"><b data-t="mw_title"></b></div><div class="pb" id="manip"></div></section>
+    <section class="panel"><div class="ph"><b data-t="sec_title"></b></div><div class="pb" id="sectors"></div></section>
+    <section class="panel"><div class="ph"><b data-t="daily_report"></b><span id="dailyWhen" class="dim" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="daily"></div></section>
+    <section class="panel"><div class="ph"><b data-t="backtest"></b><span id="btWhen" class="dim" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="bt"></div></section>
+    <section class="panel"><div class="ph"><b data-t="shock"></b><span id="shockState" style="margin-left:auto"></span></div><div class="pb" id="shock"></div></section>
+    <section class="panel"><div class="ph"><b data-t="news"></b><div class="tabs" id="newsTabs"></div></div>
+      <div class="scroll" id="news" style="max-height:560px"></div></section>
+    <section class="panel"><div class="ph"><b data-t="impact"></b></div><div class="pb"><table><tbody id="impact"></tbody></table></div></section>
+    <section class="panel"><div class="ph"><b data-t="quality"></b></div><div class="pb scroll" style="max-height:180px" id="quality"></div></section>
+  </div>
+</main>
+<div id="lost" data-t="conn_lost"></div>
+
 <script>
-const OWNER = "merdal031-oss", REPO = "jorvis-trade";
+"use strict";
+let REG = {}, CTX = null, TRADES = [], TRK = null, RNG = null, RESEARCH = null, SET = null;
+const TOKEN = "";
+let T = {}, LANG = "en", SEL = null, IV = "15m", NEWSF = "all", WATCH = [], NEWS = [];
 const $ = s => document.querySelector(s);
-const enc = new TextEncoder();
-const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-let PW = null, KEYS = null, KEYSALT = null, TIMER = null;
-const store = { get(){ try { return localStorage.getItem("jv_pw"); } catch(e){ return null; } },
-  set(v){ try { v ? localStorage.setItem("jv_pw", v) : localStorage.removeItem("jv_pw"); } catch(e){} } };
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const tr = (k, kw) => { let s = T[k] || k; if (kw) for (const x in kw) s = s.replace("{" + x + "}", kw[x]); return s; };
+const store = { get(k){ try { return localStorage.getItem(k); } catch(e) { return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(e) {} } };
 
-async function derive(pw, salt, it) {
-  const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt, iterations: it}, base, 512));
-  const ek = await crypto.subtle.importKey("raw", bits.slice(0,32), {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
-  const mk = await crypto.subtle.importKey("raw", bits.slice(32), {name:"HMAC", hash:"SHA-256"}, false, ["sign","verify"]);
-  return {ek, mk};
+function fmtNum(v, d) {
+  if (v == null || isNaN(v)) return "—";
+  const a = Math.abs(v);
+  if (d == null) d = a >= 1000 ? 1 : a >= 1 ? 3 : a >= 0.01 ? 5 : 8;
+  return Number(v).toLocaleString(LANG, {minimumFractionDigits: d, maximumFractionDigits: d});
 }
-async function openBox(box, pw) {
-  const salt = b64(box.salt), nonce = b64(box.nonce), ct = b64(box.ct), tag = b64(box.tag);
-  const sk = box.salt + ":" + box.it + ":" + pw;
-  if (KEYSALT !== sk) { KEYS = await derive(pw, salt, box.it); KEYSALT = sk; }
-  const msg = new Uint8Array(salt.length + nonce.length + ct.length); msg.set(salt); msg.set(nonce, salt.length); msg.set(ct, salt.length + nonce.length);
-  if (!await crypto.subtle.verify("HMAC", KEYS.mk, tag, msg)) throw new Error("WRONG");
-  const nb = Math.ceil(ct.length / 32), jobs = [];
-  for (let i = 0; i < nb; i++) { const m = new Uint8Array(20); m.set(nonce); new DataView(m.buffer).setUint32(16, i); jobs.push(crypto.subtle.sign("HMAC", KEYS.ek, m)); }
-  const ks = await Promise.all(jobs), pt = new Uint8Array(ct.length);
-  for (let i = 0; i < ct.length; i++) pt[i] = ct[i] ^ new Uint8Array(ks[i >> 5])[i & 31];
-  const ds = new Blob([pt]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return JSON.parse(await new Response(ds).text());
+function fmtBig(v) {
+  if (v == null || isNaN(v)) return "—";
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v/1e9).toFixed(2) + "B";
+  if (a >= 1e6) return (v/1e6).toFixed(1) + "M";
+  if (a >= 1e3) return (v/1e3).toFixed(1) + "K";
+  return v.toFixed(0);
 }
-async function fetchBox() {
-  const t = Date.now();
+function pct(v) { if (v == null || isNaN(v)) return '<span class="dim">—</span>'; return `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}%</span>`; }
+function hhmm(ms) { const d = new Date(ms); return d.toLocaleTimeString(LANG, {hour: "2-digit", minute: "2-digit"}); }
+async function getJSON(u) { const r = await fetch(u, {cache: "no-store"}); if (!r.ok) throw new Error(r.status); return r.json(); }
+
+async function loadUI(lang) {
+  const d = await getJSON("/api/ui" + (lang ? "?lang=" + encodeURIComponent(lang) : ""));
+  T = d.t; LANG = d.lang; document.documentElement.lang = LANG;
+  const sel = $("#lang"); sel.innerHTML = d.langs.map(l => `<option value="${l}" ${l === LANG ? "selected" : ""}>${l.toUpperCase()}</option>`).join("");
+  document.querySelectorAll("[data-t]").forEach(el => { el.textContent = tr(el.dataset.t, {n: el.dataset.n || ""}); });
+  $("#ivTabs").innerHTML = ["1m","5m","15m","1h","4h"].map(i => `<button data-iv="${i}" class="${i === IV ? "on" : ""}">${i}</button>`).join("");
+  $("#newsTabs").innerHTML = [["all","filter_all"],["urgent","filter_urgent"],["coins","filter_coins"]].map(([k,t]) => `<button data-nf="${k}" class="${k === NEWSF ? "on" : ""}">${esc(tr(t))}</button>`).join("");
+}
+
+function engPill(id, s) {
+  const el = $(id), st = s ? s.state : "MISSING";
+  el.className = "pill " + (st === "RUNNING" ? "ok" : st === "MISSING" || st === "STALE" || st === "STOPPED" ? "bad" : "warn");
+  el.querySelector(".st").textContent = tr("state_" + st) === "state_" + st ? st : tr("state_" + st);
+}
+
+function renderWatch() {
+  const rows = WATCH.filter(w => w.role !== "MACRO");
+  $("#watchCount").textContent = rows.length ? "· " + rows.length : "";
+  if (!rows.length) { $("#watch").innerHTML = `<tr><td colspan="5" class="empty">${esc(tr("no_data"))}</td></tr>`; return; }
+  $("#watch").innerHTML = rows.map(w => {
+    const key = w.market + "|" + w.symbol, mid = (w.bid && w.ask) ? (w.bid + w.ask) / 2 : null;
+    const spr = mid ? ((w.ask - w.bid) / mid * 1e4).toFixed(1) + " bps" : "—";
+    return `<tr data-k="${esc(key)}" class="${SEL === key ? "sel" : ""}"><td><span class="tag ${esc(w.role)}">${esc(tr("role_" + w.role))}</span>${esc(w.symbol.replace("_USDT", ""))}<span class="dim"> ${w.market === "FUTURES" ? "perp" : "spot"}</span></td>
+      <td>${fmtNum(w.last)}</td><td>${pct(w.change_pct_24h)}</td><td>${regTag((REG[key] || {}).regime)}</td><td title="${esc(spr)}">${fmtBig(w.quote_volume_24h)}</td></tr>`;
+  }).join("");
+}
+function renderMacro() {
+  const m = WATCH.filter(w => w.role === "MACRO" || w.role === "CONTEXT");
+  $("#macro").innerHTML = m.length ? m.map(w => `<div data-k="${esc(w.market + "|" + w.symbol)}" style="cursor:pointer"><b>${esc(w.symbol.replace("_USDT", ""))}<small>${w.market === "FUTURES" ? "perp" : "spot"}</small></b><span>${fmtNum(w.last)} ${pct(w.change_pct_24h)}</span></div>`).join("") : `<div class="empty">${esc(tr("no_data"))}</div>`;
+}
+function regTag(r) { return r ? `<span class="reg ${esc(r)}">${esc(tr("reg_" + r))}</span>` : '<span class="dim">—</span>'; }
+function renderMStruct(m) {
+  const el = $("#mStruct"); if (!el) return;
+  if (!m || m.btc_dom == null) { el.querySelector(".st").textContent = "—"; return; }
+  const dd = v => v == null ? "" : ` (${v >= 0 ? "+" : ""}${v.toFixed(2)})`;
+  el.querySelector(".st").textContent = `BTC ${m.btc_dom.toFixed(1)}%${dd(m.d_btc_dom)} · ${tr("ms_stable")} ${m.stable_dom.toFixed(1)}%${dd(m.d_stable_dom)}`;
+  el.title = tr("ms_tip", {a1: m.alt_ch1h == null ? "—" : m.alt_ch1h.toFixed(2), b1: m.btc_ch1h == null ? "—" : m.btc_ch1h.toFixed(2),
+    a24: m.alt_ch24 == null ? "—" : m.alt_ch24.toFixed(2), b24: m.btc_ch24 == null ? "—" : m.btc_ch24.toFixed(2)});
+}
+function renderSession(ctx) {
+  const el = $("#usSess"), u = ctx && ctx.us_session;
+  if (!u) { el.className = "pill"; el.querySelector(".st").textContent = "—"; $("#macroWarn").style.display = "none"; return; }
+  el.className = "pill " + (u.open ? "ok" : u.state === "PRE" || u.state === "POST" ? "warn" : "bad");
+  el.querySelector(".st").textContent = tr("us_" + u.state) + " · NY " + u.ny_time.split(" ")[1];
+  $("#macroWarn").textContent = tr("macro_unreliable"); $("#macroWarn").style.display = u.open ? "none" : "block";
+}
+function renderTech(tc) {
+  if (!tc) { $("#tech").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; $("#techMtf").innerHTML = ""; return; }
+  const f = tc.features || {}, iv = f.intervals || {}, oi = f.oi || {}, fl = f.flow || {};
+  const n = (v, d) => v == null ? '<span class="dim">—</span>' : Number(v).toFixed(d == null ? 2 : d);
+  const sc = v => v == null ? '<span class="dim">—</span>' : `<span class="${v > 0.2 ? "up" : v < -0.2 ? "dn" : "dim"}">${v > 0 ? "+" : ""}${Number(v).toFixed(2)}</span>`;
+  $("#techMtf").innerHTML = `${esc(tr("mtf"))}: ${sc(tc.mtf_score)} <span class="dim">${tc.aligned == null ? "" : esc(tr(tc.aligned ? "aligned" : "not_aligned"))}</span>`;
+  const ivs = ["5m", "15m", "1h", "4h"];
+  let h = `<table class="tt"><thead><tr><th></th>${ivs.map(i => `<th>${i}</th>`).join("")}</tr></thead><tbody>`;
+  const row = (label, fn) => `<tr><td class="dim">${label}</td>${ivs.map(i => { const x = iv[i] || {}; return `<td>${x.ok ? fn(x) + (x.stale ? ` <span class="dn">${esc(tr("stale"))}</span>` : "") : '<span class="dim">—</span>'}</td>`; }).join("")}</tr>`;
+  h += row(esc(tr("regime")), x => regTag(x.regime));
+  h += row("Trend", x => sc(x.trend_score));
+  h += row("RSI", x => { const v = x.rsi; return v == null ? "—" : `<span class="${v >= 70 ? "dn" : v <= 30 ? "up" : ""}">${v.toFixed(0)}</span>`; });
+  h += row("ADX", x => n(x.adx, 0));
+  h += row("ATR %", x => n(x.atr_pct, 2));
+  h += row("BB %B", x => n(x.bb_pctb, 2));
+  h += row("VWAP Δ ATR", x => n(x.vwap_dist_atr, 2));
+  h += row(esc(tr("support")), x => x.support == null ? "—" : fmtNum(x.support));
+  h += row(esc(tr("resistance")), x => x.resistance == null ? "—" : fmtNum(x.resistance));
+  h += `</tbody></table><div class="kv" style="margin-top:8px">
+    <div><span>${esc(tr("imb_15"))}</span><b>${sc(fl.imb_15m)}</b></div>
+    <div><span>${esc(tr("rel_btc"))}</span><b>${f.rel_1h_vs_btc == null ? "—" : pct(f.rel_1h_vs_btc)}</b></div>
+    <div><span>${esc(tr("oi_1h"))}</span><b>${oi.oi_chg_1h_pct == null ? "—" : pct(oi.oi_chg_1h_pct)}</b></div></div>`;
+  $("#tech").innerHTML = h;
+}
+function rsnText(r) { if (!r) return ""; let x = tr("rsn_" + r.code); const p = r.p || {}; for (const k in p) x = x.replace("{" + k + "}", typeof p[k] === "number" ? (Math.round(p[k] * 100) / 100) : p[k]); return x; }
+function decBadge(d) { return `<span class="dbadge ${esc(d)}">${esc(tr("dec_" + d))}</span>`; }
+function renderDecision(dc) {
+  if (!dc) { $("#dec").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; $("#decBadge").innerHTML = ""; return; }
+  $("#decBadge").innerHTML = decBadge(dc.decision);
+  const parts = dc.parts || {}, keys = ["trend","regime","momentum","flow","surge","oi","btc","relstr","macro","news","funding"];
+  let h = `<div class="kv"><div><span>${esc(tr("score"))}</span><b class="${dc.score > 0 ? "up" : dc.score < 0 ? "dn" : ""}">${dc.score > 0 ? "+" : ""}${Number(dc.score).toFixed(2)}</b></div>
+    <div><span>${esc(tr("confidence"))}</span><b>${Math.round((dc.confidence || 0) * 100)}%</b></div><div><span>${esc(tr("coverage"))}</span><b>${Math.round((dc.coverage || 0) * 100)}%</b></div></div>`;
+  h += (dc.reasons || []).slice(0, 3).map(r => `<div class="rsn">• ${esc(rsnText(r))}</div>`).join("");
+  const p = dc.plan;
+  if (p && p.stop) h += `<div class="kv" style="margin:6px 0"><div><span>${esc(tr("entry"))}</span><b>${fmtNum(p.entry)}</b></div><div><span>${esc(tr("stop"))}</span><b class="dn">${fmtNum(p.stop)}</b></div><div><span>${esc(tr("target"))}</span><b class="up">${fmtNum(p.take_profit)}</b></div></div>`;
+  h += keys.map(k => { const x = parts[k] || {}; const v = x.v; if (v == null) return `<div class="cbar"><span class="n">${esc(tr("comp_" + k))}</span><div class="bar"></div><span class="v dim">—</span></div>`;
+    const w = Math.min(Math.abs(v), 1) * 50, col = v >= 0 ? "var(--green)" : "var(--red)", pos = v >= 0 ? `left:50%;width:${w}%` : `right:50%;width:${w}%`;
+    return `<div class="cbar"><span class="n">${esc(tr("comp_" + k))}</span><div class="bar"><i style="${pos};background:${col}"></i></div><span class="v">${v > 0 ? "+" : ""}${v.toFixed(2)}</span></div>`; }).join("");
+  $("#dec").innerHTML = h;
+}
+function renderIdeas(rows) {
+  $("#ideas").innerHTML = rows.length ? rows.map(r => `<tr data-k="${esc(r.market + "|" + r.symbol)}"><td>${esc(r.symbol.replace("_USDT", ""))} <span class="dim">${r.market === "FUTURES" ? "perp" : "spot"}</span></td><td>${decBadge(r.decision)}</td><td class="${r.score > 0 ? "up" : "dn"}">${r.score > 0 ? "+" : ""}${Number(r.score).toFixed(2)}</td><td class="dim" style="white-space:normal;font-size:10px">${esc(rsnText((r.reasons || [])[0]))}</td></tr>`).join("") : `<tr><td class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderSignals(sg) {
+  const st = (sg && sg.stats) || {};
+  $("#sigStats").innerHTML = `<div><span>${esc(tr("open_signals"))} / ${esc(tr("closed_signals"))}</span><b>${st.open ?? "—"} / ${st.closed ?? "—"}</b></div>
+    <div><span>${esc(tr("win_rate"))}</span><b>${st.win_rate == null ? "—" : Math.round(st.win_rate * 100) + "%"}</b></div>
+    <div><span>${esc(tr("total_r"))}</span><b class="${(st.total_r || 0) >= 0 ? "up" : "dn"}">${st.total_r == null ? "—" : (st.total_r > 0 ? "+" : "") + st.total_r + "R"}</b></div>`;
+  const rows = (sg && sg.rows) || [];
+  $("#sigs").innerHTML = rows.length ? rows.map(r => `<tr data-k="${esc(r.market + "|" + r.symbol)}"><td>${hhmm(r.opened_ms)} ${esc(r.symbol.replace("_USDT", ""))}</td><td>${decBadge(r.direction)}</td>
+    <td>${r.status === "OPEN" ? `<span class="topic">${esc(tr("open_signals"))}</span>` : `${pct(r.ret_pct)} <span class="dim">${esc(tr("exit_" + r.exit_reason))}</span>`}</td>
+    <td class="${(r.r_multiple || 0) >= 0 ? "up" : "dn"}">${r.r_multiple == null ? "" : (r.r_multiple > 0 ? "+" : "") + Number(r.r_multiple).toFixed(2) + "R"}</td></tr>`).join("") : `<tr><td class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderRisk(rs) {
+  const pf = rs && rs.portfolio;
+  if (!pf || pf.equity == null) { $("#risk").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; $("#riskFlag").innerHTML = ""; return; }
+  $("#riskFlag").innerHTML = pf.halted ? `<span class="badge">${esc(tr("halted"))}</span>` : pf.pause_until ? `<span class="badge" style="background:var(--amber);color:#05070d">${esc(tr("paused"))}</span>` : "";
+  const m = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}</span>`;
+  let h = `<div class="kv"><div><span>${esc(tr("equity"))}</span><b>${fmtNum(pf.equity_live, 2)} $</b></div>
+    <div><span>${esc(tr("day_pnl"))}</span><b>${m(pf.day_pnl)} $ ${pf.day_pnl_pct == null ? "" : `<small class="dim">(${pf.day_pnl_pct}%)</small>`}</b></div>
+    <div><span>${esc(tr("open_risk"))} / ${esc(tr("margin_used"))}</span><b>${fmtNum(pf.open_risk, 2)} / ${fmtNum(pf.margin_used, 2)}</b></div></div>`;
+  const ps = rs.positions || [];
+  h += `<table class="tt" style="margin-top:8px"><thead><tr><th>${esc(tr("symbol"))}</th><th></th><th>${esc(tr("size"))}</th><th>${esc(tr("lev"))}</th><th>${esc(tr("stop"))}</th><th>${esc(tr("liq"))}</th><th>${esc(tr("upnl"))}</th></tr></thead><tbody>`;
+  h += ps.length ? ps.map(p => `<tr data-k="${esc(p.market + "|" + p.symbol)}"><td>${esc(p.symbol.replace("_USDT", ""))} <span class="dim">${p.market === "FUTURES" ? "perp" : "spot"}</span></td><td>${decBadge(p.direction)}</td>
+      <td>${fmtNum(p.notional, 2)}$</td><td>${p.leverage}x</td><td class="${p.be_moved ? "up" : "dn"}">${fmtNum(p.stop)}${p.trailing ? " ↟" : ""}</td><td class="dim">${p.liq_price ? fmtNum(p.liq_price) : "—"}</td><td>${m(p.unrealized)}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">${esc(tr("no_data"))}</td></tr>`;
+  h += `</tbody></table>`;
+  const pc = rs.portfolio_corr;
+  if (pc && ps.length) { const bx = pc.btc_exposure_x;
+    h += `<div class="rsn" style="margin-top:4px">${esc(tr("pc_btc_exp"))}: <b class="${bx == null ? "" : bx > 0 ? "up" : "dn"}">${bx == null ? "—" : (bx > 0 ? "+" : "") + bx.toFixed(2) + "x"}</b> · ${esc(tr("pc_beta"))}: ${Object.entries(pc.betas || {}).map(([k, v]) => `${esc(k.replace("_USDT", ""))} ${v == null ? "—" : v.toFixed(2)}`).join(", ")}</div>`;
+    const hp = (pc.pairs || []).filter(x => x.same_dir && x.corr >= 0.6);
+    if (hp.length) h += `<div class="rsn" style="color:var(--amber)">${esc(tr("pc_same_bet"))}: ${hp.map(x => `${esc(x.a.replace("_USDT", ""))}~${esc(x.b.replace("_USDT", ""))} ${x.corr.toFixed(2)}`).join(", ")}</div>`; }
+  const td = TRADES || [];
+  if (td.length) h += `<div style="margin-top:8px" class="dim">${esc(tr("trades"))}</div><table class="tt"><tbody>` + td.slice(0, 8).map(t2 =>
+      `<tr data-k="${esc(t2.market + "|" + t2.symbol)}"><td>${hhmm(t2.opened_ms)} ${esc(t2.symbol.replace("_USDT", ""))}</td><td>${decBadge(t2.direction)}</td>
+       <td>${t2.status === "OPEN" ? `<span class="topic">${esc(tr("open_signals"))}</span>${t2.be_moved ? ` <span class="up">${esc(tr("be"))}</span>` : ""}${t2.trailing ? ` <span class="up">${esc(tr("trail"))}</span>` : ""}` : `<span class="dim">${esc(tr("exit_" + t2.exit_reason))}</span>`}</td>
+       <td class="${(t2.realized_pnl || 0) >= 0 ? "up" : "dn"}">${t2.realized_pnl == null ? "" : (t2.realized_pnl > 0 ? "+" : "") + Number(t2.realized_pnl).toFixed(2) + "$"}</td>
+       <td class="${(t2.r_multiple || 0) >= 0 ? "up" : "dn"}">${t2.r_multiple == null ? "" : (t2.r_multiple > 0 ? "+" : "") + Number(t2.r_multiple).toFixed(2) + "R"}</td></tr>`).join("") + `</tbody></table>`;
+  const rc = (rs.recent || []).slice(0, 5);
+  if (rc.length) h += `<div style="margin-top:8px" class="dim">${esc(tr("risk_log"))}</div>` + rc.map(a => { let x = tr("rrs_" + a.reason); let pp = {}; try { pp = JSON.parse(a.params || "{}"); } catch (e) {} for (const k in pp) x = x.replace("{" + k + "}", pp[k]);
+      return `<div class="rsn">${a.status === "APPROVED" ? '<span class="up">✓</span>' : '<span class="dn">✗</span>'} ${esc(a.symbol.replace("_USDT", ""))} ${esc(a.direction)} — ${esc(x)}${a.status === "APPROVED" ? ` (${fmtNum(a.notional, 2)}$, ${a.leverage}x)` : ""}</div>`; }).join("");
+  const L = rs.limits || {};
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("limits"))}: ${L.risk_per_trade_pct}% / ${L.daily_max_loss_pct}% / ${L.max_leverage}x / ${L.max_open_positions == null || L.max_open_positions === "auto" ? "auto" : L.max_open_positions} · ${esc(L.sizing_mode || "")}</div>`;
+  $("#risk").innerHTML = h;
+}
+function renderLearning(ls) {
+  const rep = ls && ls.report;
+  if (!rep || !rep.db) { $("#learn").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>` + renderResearch(RESEARCH); return; }
+  const ch = rep.challenger;
+  $("#learnModels").innerHTML = `${esc(tr("champion"))}: <b>${esc(rep.champion.id)}</b>${ch ? ` · ${esc(tr("challenger"))}: <b class="topic">${esc(ch.id)}</b>` : ""}`;
+  let h = `<div class="kv"><div><span>${esc(tr("moments"))}</span><b>${rep.db.comps}</b></div><div><span>${esc(tr("labels"))}</span><b>${rep.db.labels}</b></div>
+    <div><span>n_eff (4h)</span><b>${(rep.measure["4h"] || {}).n_eff ?? "—"}</b></div></div>`;
+  const hz = (rep.measure["4h"] || {}).n ? "4h" : (rep.measure["1h"] || {}).n ? "1h" : null;
+  if (!hz) h += `<div class="empty">${esc(tr("waiting_labels"))}</div>`;
+  else {
+    const cs = Object.entries(rep.measure[hz].components).filter(([k, c]) => c.ic != null).sort((a, b) => Math.abs(b[1].ic) - Math.abs(a[1].ic));
+    h += `<div class="dim" style="margin-top:6px">${esc(tr("ic"))} · ${hz}</div>` + cs.map(([k, c]) => {
+      const w = Math.min(Math.abs(c.ic) / 0.2, 1) * 50, col = c.ic >= 0 ? "var(--green)" : "var(--red)", pos = c.ic >= 0 ? `left:50%;width:${w}%` : `right:50%;width:${w}%`;
+      const strong = Math.abs(c.t || 0) >= 2;
+      return `<div class="cbar"><span class="n">${esc(k === "score" ? tr("score") : tr("comp_" + k))}</span><div class="bar"><i style="${pos};background:${col};opacity:${strong ? 1 : .4}"></i></div><span class="v">${c.ic > 0 ? "+" : ""}${c.ic.toFixed(3)}</span></div>`; }).join("");
+  }
+  const tx = (rep.taxonomy || {}), src = (tx.execution && tx.execution.losses) ? tx.execution : tx.signal;
+  if (src && src.losses) {
+    h += `<div class="dim" style="margin-top:6px">${esc(tr("loss_causes"))} (${src.losses})</div>` + Object.entries(src.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="tag">${esc(tr("cause_" + k))} ${n}</span>`).join("");
+    if ((src.suggestions || []).length) h += `<div class="dim" style="margin-top:6px">${esc(tr("suggest"))}</div>` + src.suggestions.map(s2 => `<div class="rsn">• ${esc(s2.param)} ${esc(s2.change)} — ${esc(s2.why)}</div>`).join("");
+  }
+  const cb = rep.calibration;
+  if (cb && cb.score) { const f = (v, d) => v == null ? "—" : Number(v).toFixed(d), sc2 = cb.score, v2c = cb.v2 || {}, bd = sc2.by_direction || {};
+    h += `<div class="dim" style="margin-top:6px">${esc(tr("cal_title"))}</div>`;
+    h += `<div class="rsn">${esc(tr("cal_score"))}: n ${sc2.n || 0} · ${esc(tr("cal_rank"))} ${f(sc2.spearman, 2)} · LONG ${f((bd.LONG || {}).cross_spearman, 2)} / SHORT ${f((bd.SHORT || {}).cross_spearman, 2)} · BSS ${f((sc2.brier || {}).bss, 3)} — <b>${esc(tr("cal_v_" + sc2.verdict))}</b></div>`;
+    h += `<div class="rsn">${esc(tr("cal_v2"))}: n ${v2c.n || 0} · ${esc(tr("cal_rank"))} ${f(v2c.spearman, 2)} · BSS ${f((v2c.brier || {}).bss, 3)} — <b>${esc(tr("cal_v_" + v2c.verdict))}</b></div>`;
+    const ee = cb.early_exit;
+    if (ee && ee.n) h += `<div class="rsn">${esc(tr("ee_line", {n: ee.n, a: f(ee.actual_avg_r, 2), b: f(ee.hold_avg_r, 2), hb: ee.hold_better}))} — <b>${esc(tr("ee_" + ee.verdict))}</b></div>`;
+    const ex = cb.experiments;
+    if (ex) h += `<div class="rsn">${esc(tr("exp_line", {n: ex.trials, t: f(ex.required_t, 2), p: (ex.passing || []).length}))}</div>`; }
+  $("#learn").innerHTML = h + renderResearch(RESEARCH);
+}
+function renderBacktest(b) {
+  if (!b) { $("#bt").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; return; }
+  $("#btWhen").textContent = new Date(b.ts_ms).toLocaleString(LANG) + " · " + (b.period || {}).days + "d · " + (b.period || {}).symbols;
+  const m = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${v}</span>`;
+  $("#bt").innerHTML = `<div class="kv"><div><span>${esc(tr("bt_return"))}</span><b>${m(b.return_pct)}%</b></div><div><span>${esc(tr("bt_dd"))}</span><b class="dn">${b.max_drawdown_pct}%</b></div>
+    <div><span>${esc(tr("bt_trades"))}</span><b>${b.trades}</b></div><div><span>${esc(tr("win_rate"))}</span><b>${b.win_rate == null ? "—" : Math.round(b.win_rate * 100) + "%"}</b></div>
+    <div><span>Ø R</span><b>${m(b.avg_r)}</b></div><div><span>${esc(tr("bt_pf"))}</span><b>${b.profit_factor ?? "—"}</b></div></div>
+    <div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("bt_note"))}</div>`;
+}
+function drawEquity(live, bt) {
+  const [x, W, H] = sizeCanvas($("#eq"));
+  x.clearRect(0, 0, W, H);
+  const series = [];
+  if (live && live.length > 1) series.push({pts: live, col: "#22e6ff", name: tr("mode_paper")});
+  if (bt && bt.length > 1) series.push({pts: bt, col: "#a875ff", name: tr("backtest")});
+  if (!series.length) { x.fillStyle = "#6f86a6"; x.font = "12px monospace"; x.fillText(tr("no_data"), 10, 20); $("#eqLegend").innerHTML = ""; return; }
+  $("#eqLegend").innerHTML = series.map(s2 => `<span style="color:${s2.col}">■ ${esc(s2.name)} ${fmtNum(s2.pts[s2.pts.length - 1][1], 0)}$</span>`).join(" &nbsp; ");
+  const pad = 30;
+  series.forEach((s2, k) => {
+    const v = s2.pts.map(p => p[1]), lo = Math.min(...v, HUDSTART), hi = Math.max(...v, HUDSTART), rng = (hi - lo) || 1;
+    const yy = val => 8 + (hi - val) / rng * (H - 24);
+    const half = series.length > 1 ? (W - pad) / series.length : W - pad, x0 = pad + k * half;
+    x.strokeStyle = "rgba(111,134,166,.5)"; x.setLineDash([2, 3]); x.beginPath(); x.moveTo(x0, yy(HUDSTART)); x.lineTo(x0 + half - 6, yy(HUDSTART)); x.stroke(); x.setLineDash([]);
+    x.fillStyle = "#6f86a6"; x.font = "9px monospace"; x.fillText(fmtNum(hi, 0), x0, 10); x.fillText(fmtNum(lo, 0), x0, H - 4);
+    x.strokeStyle = s2.col; x.lineWidth = 1.5; x.beginPath();
+    v.forEach((val, i) => { const px = x0 + i / (v.length - 1) * (half - 8); i ? x.lineTo(px, yy(val)) : x.moveTo(px, yy(val)); });
+    x.stroke(); x.lineWidth = 1;
+  });
+}
+function renderResearch(rs) {
+  if (!rs) return "";
+  let h = "";
+  const L = rs.last, c = rs.champion;
+  if (c) h += `<div class="rsn">${esc(tr("champion"))}: <b>${esc(c.id)}</b> ${c.params && Object.keys(c.params).length ? `<span class="dim">${esc(JSON.stringify(c.params))}</span>` : ""}</div>`;
+  if (L) {
+    h += `<div class="dim" style="margin-top:6px">${esc(tr("research"))} · ${L.finished_ms ? new Date(L.finished_ms).toLocaleString(LANG) : ""}</div>`;
+    h += `<div class="rsn"><span class="tag ${L.verdict === "rejected" ? "" : "USER"}">${esc(tr("verdict_" + L.verdict))}</span> ${esc(tr("oos"))}: ${esc(tr("champion"))} ${L.oos_mean_r_base ?? "—"}R → ${L.oos_mean_r_chosen ?? "—"}R (${L.oos_trades})</div>`;
+    if (L.final) h += `<div class="dim" style="font-size:10px">${esc(L.final.weights_kind)} ${esc(JSON.stringify(L.final.params_choice || {}))}</div>`;
+  }
+  if ((rs.log || []).length) h += `<div class="dim" style="margin-top:6px">${esc(tr("model_log"))}</div>` + rs.log.slice(0, 4).map(l => `<div style="font-size:10px"><span class="dim">${new Date(l.ts_ms).toLocaleString(LANG)}</span> <span class="topic">${esc(l.kind)}</span></div>`).join("");
+  return h;
+}
+function renderDaily(dr, orc) {
+  let h = "";
+  const ts = orc && orc.trial;
+  if (ts && ts.start_ms) { h += `<div class="rsn"><b>${esc(tr("trial"))}</b>: ${esc(tr("trial_line", {day: ts.day, days: ts.planned_days, up: ts.uptime_pct, n: ts.outages, h: ts.down_hours}))}</div>`;
+    const lo = ts.last_outage; if (lo) h += `<div class="dim" style="font-size:10px">${esc(tr("resumed", {min: lo.minutes, since: new Date(lo.from_ms).toLocaleString(LANG)}))}</div>`; }
+  const ig = orc && orc.integrity;
+  if (ig) h += `<div class="rsn">${esc(tr("security"))}: ${!ig.sealed ? `<span class="dim">${esc(tr("sec_none"))}</span>` : ig.ok ? `<span class="up">${esc(tr("sec_ok"))}</span> <span class="dim">${esc(ig.fingerprint || "")}</span>` : `<span class="badge">${esc(tr("sec_bad"))}</span> ${((ig.changed || []).concat(ig.added || [], ig.removed || [])).slice(0, 4).map(esc).join(", ")}`}</div>`;
+  if (orc && orc.engines) { const rs = Object.entries(orc.engines).filter(([n, e]) => e.total_restarts > 0); if (rs.length) h += `<div class="rsn">${esc(tr("restarts"))}: ${rs.map(([n, e]) => esc(n) + " " + e.total_restarts).join(", ")}</div>`; }
+  if (!dr) { $("#daily").innerHTML = h + `<div class="empty">${esc(tr("no_data"))}</div>`; $("#dailyWhen").textContent = ""; return; }
+  $("#dailyWhen").textContent = new Date(dr.generated_ms).toLocaleString(LANG);
+  const p = dr.paper || {}, m = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${v}</span>`;
+  h += `<div class="kv"><div><span>${esc(tr("equity"))}</span><b>${p.equity ?? "—"}$</b></div><div><span>24h K/Z</span><b>${m(p.pnl_24h)}$</b></div><div><span>24h R</span><b>${m(p.total_r_24h)}</b></div></div>`;
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(dr.file || "")}</div>`;
+  $("#daily").innerHTML = h;
+}
+function renderShock(z, active) {
+  const ks = Object.keys(z || {});
+  $("#shockState").innerHTML = active ? `<span class="badge">${esc(tr("shock_active"))}</span>` : `<span class="up">${esc(tr("shock_calm"))}</span>`;
+  if (!ks.length) { $("#shock").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; return; }
+  $("#shock").innerHTML = ks.map(k => {
+    const v = z[k], w = Math.min(Math.abs(v), 6) / 6 * 50, col = Math.abs(v) >= 4 ? "var(--red)" : Math.abs(v) >= 2.5 ? "var(--amber)" : v >= 0 ? "var(--green)" : "var(--cyan)";
+    const pos = v >= 0 ? `left:50%;width:${w}%` : `right:50%;width:${w}%`;
+    return `<div class="gauge"><span class="n">${esc(k.replace("_USDT", ""))}</span><div class="bar"><i style="${pos};background:${col};box-shadow:0 0 8px ${col}"></i></div><span class="v">${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}σ</span></div>`;
+  }).join("");
+}
+function renderCmp(rows) {
+  $("#cmp").innerHTML = rows.length ? rows.map(r => `<tr><td>${esc((r.symbol || "").replace("_USDT", ""))} <span class="dim">${esc(r.ref_exchange)}</span></td><td class="${Math.abs(r.diff_bps) > 15 ? "dn" : "dim"}">${r.diff_bps == null ? "—" : Number(r.diff_bps).toFixed(1) + " bps"}</td><td class="dim">${esc(r.status)}</td></tr>`).join("") : `<tr><td class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderQuality(rows) {
+  $("#quality").innerHTML = rows.length ? rows.map(r => `<div style="padding:3px 0;border-bottom:1px solid rgba(22,36,58,.5)"><span class="dim">${hhmm(r.ts_ms)}</span> <span class="${r.severity === "ERROR" || r.severity === "error" ? "dn" : "topic"}">${esc(r.kind)}</span> ${esc(r.symbol || "")} <span class="dim">${esc((r.detail || "").slice(0, 80))}</span></div>`).join("") : `<div class="empty">${esc(tr("no_data"))}</div>`;
+}
+function renderImpact(rows) {
+  $("#impact").innerHTML = rows.length ? rows.map(r => `<tr><td title="${esc(r.title)}">${esc((r.title || "").slice(0, 38))}…</td><td>${esc((r.symbol || "").replace("_USDT", ""))}</td><td>${pct(r.post15_pct)}</td><td class="dim">${r.priced_in ? esc(tr("priced_in")) : ""}</td></tr>`).join("") : `<tr><td class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderNews() {
+  let rows = NEWS;
+  if (NEWSF === "urgent") rows = rows.filter(n => n.urgent);
+  if (NEWSF === "coins") rows = rows.filter(n => n.coins && n.coins.length);
+  $("#news").innerHTML = rows.length ? rows.map(n => `<div class="news ${n.urgent ? "urgent" : ""}">
+      ${n.urgent ? `<span class="badge">${esc(tr("urgent"))}</span>` : ""}<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>
+      <div class="meta">${hhmm(n.first_seen_ms)} · ${esc((n.sources || []).join(", "))}${n.n_sources > 1 ? ` (${n.n_sources} ${esc(tr("sources"))})` : ""}
+      ${(n.coins || []).map(c => `<span class="coin">$${esc(c)}</span>`).join("")}${(n.topics || []).map(t => `<span class="topic">#${esc(t)}</span>`).join("")}
+      ${n.sentiment ? `<span class="${n.sentiment > 0 ? "up" : "dn"}">${n.sentiment > 0 ? "▲" : "▼"}</span>` : ""}</div></div>`).join("") : `<div class="empty">${esc(tr("no_data"))}</div>`;
+}
+
+function sizeCanvas(c) {
+  const r = window.devicePixelRatio || 1, w = c.clientWidth, h = +c.getAttribute("height");
+  c.width = w * r; c.height = h * r; c.style.height = h + "px";
+  const x = c.getContext("2d"); x.setTransform(r, 0, 0, r, 0, 0); return [x, w, h];
+}
+function drawChart(cs) {
+  const [x, W, H] = sizeCanvas($("#chart"));
+  x.clearRect(0, 0, W, H);
+  if (!cs.length) { x.fillStyle = "#6f86a6"; x.font = "13px monospace"; x.fillText(tr("no_data"), 20, 30); return; }
+  const padR = 70, volH = 60, ph = H - volH - 20, n = cs.length, cw = (W - padR) / n;
+  let lo = Math.min(...cs.map(c => c.l)), hi = Math.max(...cs.map(c => c.h)); const pad = (hi - lo) * 0.06 || hi * 0.001; lo -= pad; hi += pad;
+  const R = RNG && RNG.hi > RNG.lo ? RNG : null;
+  if (R) { const rp = (R.hi - R.lo) * 0.04; lo = Math.min(lo, R.lo - rp); hi = Math.max(hi, R.hi + rp); }
+  const vmax = Math.max(...cs.map(c => c.v || 0)) || 1, y = p => 8 + (hi - p) / (hi - lo) * (ph - 8);
+  if (R) {   // destek / direnc bantlari: alt %edge = SHORT acilmaz bolge, ust %edge = LONG acilmaz bolge
+    const e = (R.hi - R.lo) * (R.edge || 0.2), xr = W - padR;
+    x.fillStyle = "rgba(255,61,110,.07)"; x.fillRect(0, y(R.hi), xr, y(R.hi - e) - y(R.hi));
+    x.fillStyle = "rgba(34,255,154,.07)"; x.fillRect(0, y(R.lo + e), xr, y(R.lo) - y(R.lo + e));
+    x.lineWidth = 1.5; x.setLineDash([]);
+    x.strokeStyle = "rgba(255,61,110,.75)"; x.beginPath(); x.moveTo(0, y(R.hi)); x.lineTo(xr, y(R.hi)); x.stroke();
+    x.strokeStyle = "rgba(34,255,154,.75)"; x.beginPath(); x.moveTo(0, y(R.lo)); x.lineTo(xr, y(R.lo)); x.stroke();
+    x.lineWidth = 1; x.font = "10px monospace";
+    x.fillStyle = "#ff3d6e"; x.fillText(`${tr("resistance")} ${R.hours}h ${fmtNum(R.hi)}`, 6, y(R.hi) - 4);
+    x.fillStyle = "#22ff9a"; x.fillText(`${tr("support")} ${R.hours}h ${fmtNum(R.lo)}`, 6, y(R.lo) + 12);
+    if (R.pos != null) { x.fillStyle = "#cfe3ff"; x.fillText(`${tr("range_pos")} %${Math.round(R.pos * 100)}`, xr - 120, 12); }
+  }
+  x.strokeStyle = "rgba(22,36,58,.8)"; x.fillStyle = "#6f86a6"; x.font = "10px monospace"; x.lineWidth = 1;
+  for (let i = 0; i <= 5; i++) { const p = lo + (hi - lo) * i / 5, yy = y(p); x.beginPath(); x.moveTo(0, yy); x.lineTo(W - padR, yy); x.stroke(); x.fillText(fmtNum(p), W - padR + 6, yy + 3); }
+  const step = Math.max(1, Math.floor(n / 6));
+  for (let i = 0; i < n; i += step) x.fillText(hhmm(cs[i].t), i * cw + 2, H - 4);
+  cs.forEach((c, i) => {
+    const up = c.c >= c.o, col = up ? "#22ff9a" : "#ff3d6e", cx = i * cw + cw / 2;
+    x.strokeStyle = col; x.beginPath(); x.moveTo(cx, y(c.h)); x.lineTo(cx, y(c.l)); x.stroke();
+    x.fillStyle = col; const top = y(Math.max(c.o, c.c)), bh = Math.max(1, Math.abs(y(c.o) - y(c.c)));
+    x.fillRect(cx - Math.max(1, cw * 0.35), top, Math.max(1, cw * 0.7), bh);
+    x.globalAlpha = 0.35; const vh = (c.v || 0) / vmax * volH; x.fillRect(cx - Math.max(1, cw * 0.35), H - 16 - vh, Math.max(1, cw * 0.7), vh); x.globalAlpha = 1;
+  });
+  // ---- kendi islemleri: giris/cikis isaretleri, acik pozisyonda giris/stop/hedef cizgileri ----
+  const bstep = n > 1 ? cs[1].t - cs[0].t : 60000, xAt = T => ((T - cs[0].t) / bstep) * cw + cw / 2;
+  const inView = T => T >= cs[0].t && T <= cs[n - 1].t + bstep;
+  const tri = (cx, cy, up, col) => { x.fillStyle = col; x.beginPath(); if (up) { x.moveTo(cx, cy - 7); x.lineTo(cx - 6, cy + 4); x.lineTo(cx + 6, cy + 4); } else { x.moveTo(cx, cy + 7); x.lineTo(cx - 6, cy - 4); x.lineTo(cx + 6, cy - 4); } x.closePath(); x.fill(); };
+  const hline = (py, col, label, from) => { if (py < lo || py > hi) return; const yy = y(py); x.setLineDash([3, 3]); x.strokeStyle = col; x.beginPath(); x.moveTo(Math.max(0, from), yy); x.lineTo(W - padR, yy); x.stroke(); x.setLineDash([]); x.fillStyle = col; x.font = "10px monospace"; x.fillText(label, Math.max(2, from) + 2, yy - 3); };
+  const tr2 = (TRK || {}), all = [...(tr2.positions || []).map(p => ({...p, entry: p.entry_price, kind: "P"})), ...((tr2.positions || []).length ? [] : (tr2.signals || []).map(sg => ({...sg, kind: "S"})))];
+  all.forEach(p => {
+    const long_ = p.direction === "LONG", col = long_ ? "#22ff9a" : "#ff3d6e";
+    if (inView(p.opened_ms) && p.entry) tri(xAt(p.opened_ms), y(p.entry), long_, col);
+    if (p.status === "OPEN") {
+      const fx = inView(p.opened_ms) ? xAt(p.opened_ms) : 0;
+      if (p.entry) hline(p.entry, "#22e6ff", (p.kind === "P" ? "" : "~") + tr("entry"), fx);
+      if (p.stop) hline(p.stop, "#ff3d6e", tr("stop"), fx);
+      if (p.take_profit) hline(p.take_profit, "#22ff9a", tr("target"), fx);
+    } else if (p.closed_ms && p.exit_price && inView(p.closed_ms)) {
+      const cx = xAt(p.closed_ms), cy = y(p.exit_price), win = (p.r_multiple || 0) >= 0;
+      x.strokeStyle = win ? "#22ff9a" : "#ff3d6e"; x.lineWidth = 2; x.beginPath(); x.moveTo(cx - 5, cy - 5); x.lineTo(cx + 5, cy + 5); x.moveTo(cx + 5, cy - 5); x.lineTo(cx - 5, cy + 5); x.stroke(); x.lineWidth = 1;
+      if (inView(p.opened_ms) && p.entry) { x.setLineDash([2, 4]); x.strokeStyle = win ? "rgba(34,255,154,.6)" : "rgba(255,61,110,.6)"; x.beginPath(); x.moveTo(xAt(p.opened_ms), y(p.entry)); x.lineTo(cx, cy); x.stroke(); x.setLineDash([]); }
+      if (p.r_multiple != null) { x.fillStyle = win ? "#22ff9a" : "#ff3d6e"; x.font = "10px monospace"; x.fillText((p.r_multiple > 0 ? "+" : "") + Number(p.r_multiple).toFixed(2) + "R", cx + 6, cy + 3); }
+    }
+  });
+  const last = cs[n - 1].c, ly = y(last);
+  x.setLineDash([4, 4]); x.strokeStyle = "#22e6ff"; x.beginPath(); x.moveTo(0, ly); x.lineTo(W - padR, ly); x.stroke(); x.setLineDash([]);
+  x.fillStyle = "#22e6ff"; x.fillRect(W - padR + 2, ly - 8, padR - 4, 16); x.fillStyle = "#05070d"; x.fillText(fmtNum(last), W - padR + 5, ly + 3);
+}
+function drawFlow(f) {
+  const [x, W, H] = sizeCanvas($("#flow"));
+  x.clearRect(0, 0, W, H);
+  if (!f.length) { x.fillStyle = "#6f86a6"; x.font = "12px monospace"; x.fillText(tr("no_data"), 10, 20); return; }
+  const m = Math.max(...f.map(r => Math.max(r.b || 0, r.s || 0))) || 1, bw = W / f.length, mid = H / 2;
+  f.forEach((r, i) => {
+    const hb = (r.b || 0) / m * (mid - 4), hs = (r.s || 0) / m * (mid - 4);
+    x.fillStyle = "#22ff9a"; x.fillRect(i * bw + 1, mid - hb, Math.max(1, bw - 2), hb);
+    x.fillStyle = "#ff3d6e"; x.fillRect(i * bw + 1, mid, Math.max(1, bw - 2), hs);
+  });
+  const tb = f.reduce((a, r) => a + (r.b || 0), 0), ts = f.reduce((a, r) => a + (r.s || 0), 0);
+  x.fillStyle = "#cfe3ff"; x.font = "10px monospace";
+  x.fillText(`${tr("buy")} ${fmtBig(tb)}  ${tr("sell")} ${fmtBig(ts)}  Δ ${fmtBig(tb - ts)}`, 6, 12);
+}
+
+async function refreshSymbol() {
+  if (!SEL) return;
+  const [market, symbol] = SEL.split("|");
+  $("#selName").textContent = symbol + (market === "FUTURES" ? " perp" : " spot");
   try {
-    const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/data.json?ref=data&t=${t}`,
-      {headers: {Accept: "application/vnd.github.raw"}, cache: "no-store"});
-    if (r.ok) return await r.json();
+    const d = await getJSON(`/api/symbol?market=${market}&symbol=${encodeURIComponent(symbol)}&interval=${IV}`);
+    TRK = d.trades; RNG = d.range; drawChart(d.candles); drawFlow(d.flow); renderTech(d.technical); renderDecision(d.decision); renderHudStack(d.decision, symbol);
+    $("#decName").textContent = symbol.replace("_USDT", "");
+    $("#techName").textContent = symbol.replace("_USDT", "");
+    const o = d.oi && d.oi[0];
+    $("#oi").textContent = o ? fmtBig(o.oi) + " $" : "—";
+    $("#liq").innerHTML = o ? `<span class="up">L ${fmtBig(o.ll)}</span> / <span class="dn">S ${fmtBig(o.sl)}</span>` : "—";
+    $("#lsr").textContent = o && o.lsr != null ? Number(o.lsr).toFixed(2) : "—";
+    renderExVol(d.exvol);
   } catch (e) {}
-  const r2 = await fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/data/data.json?t=${t}`, {cache: "no-store"});
-  if (!r2.ok) throw new Error("NET");
-  return await r2.json();
 }
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const f = (v, d=2) => v == null || isNaN(v) ? "—" : Number(v).toLocaleString("tr-TR", {minimumFractionDigits:d, maximumFractionDigits:d});
-const sg = (v, d=2) => v == null ? "—" : (v > 0 ? "+" : "") + f(v, d);
-const cl = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "dn" : "";
-const tm = ms => ms ? new Date(ms).toLocaleString("tr-TR", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"}) : "—";
-const px = v => v == null ? "—" : (v >= 100 ? f(v, 2) : v >= 1 ? f(v, 4) : Number(v).toPrecision(4));
-const sym = s => esc(String(s || "").replace("_USDT", ""));
-const dir = d => d === "LONG" ? '<span class="up">LONG ↑</span>' : '<span class="dn">SHORT ↓</span>';
-const EXIT = {STOP:"Stop", TARGET:"Hedef", TAKE_PROFIT:"Hedef", SIGNAL:"Erken çıkış (sinyal)", TIME:"Süre doldu", TIMEOUT:"Süre doldu",
-  TRAIL:"İz süren stop", TRAILING:"İz süren stop", BREAKEVEN:"Başa baş", MANUAL:"Elle", KILL:"Acil durdurma"};
-
-function render(d) {
-  const age = (Date.now() - d.gen_ms) / 60000;
-  const eng = Object.values(d.engines || {}), up = eng.filter(s => s === "RUNNING").length;
-  $("#upd").textContent = "Son veri: " + new Date(d.gen_ms).toLocaleString("tr-TR") + (age > 1 ? ` (${Math.round(age)} dk önce)` : "");
-  const live = age < 15 && up >= eng.length - 1;
-  $("#pills").innerHTML = `<span class="pill ${live ? "ok" : "bad"}">${live ? "● Sistem çalışıyor" : "● Veri gelmiyor / sistem kapalı olabilir"}</span>
-    <span class="pill">${up}/${eng.length} motor</span><span class="pill warn">Sanal işlem${d.mode && d.mode !== "paper" ? " (" + esc(d.mode) + ")" : ""}</span>`;
-  const F = d.futures || {}, S = d.spot || {};
-  const ret = F.start_capital ? (F.equity_live / F.start_capital - 1) * 100 : null;
-  const tday = d.trial && d.trial.start_ms ? Math.floor((Date.now() - d.trial.start_ms) / 86400000) + 1 : null;
-  $("#kpi").innerHTML = [
-    ["Vadeli sermaye", f(F.equity_live) + " $", ""], ["Toplam getiri", sg(ret) + " %", cl(ret)],
-    ["Bugün", sg(F.day_pnl) + " $", cl(F.day_pnl)], ["Kapanan işlem", (F.closed_count ?? "—") + (F.win_rate != null ? ` · %${Math.round(F.win_rate * 100)} kârlı` : ""), ""],
-    ["Açık işlem", (F.open_count || 0) + (S.open_count ? " + " + S.open_count + " spot" : ""), ""],
-    ["Spot sermaye", f(S.equity_live) + " $", ""], ["Deneme günü", tday ? tday + (d.trial.planned_days ? " / " + d.trial.planned_days : "") : "—", ""]
-  ].map(([k, v, c]) => `<div class="card"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join("");
-  // sermaye egrisi
-  const e = d.equity || [];
-  if (e.length > 1) {
-    const ys = e.map(p => p[1]), mn = Math.min(...ys), mx = Math.max(...ys), rg = mx - mn || 1;
-    const pts = e.map((p, i) => `${(i / (e.length - 1) * 600).toFixed(1)},${(112 - (p[1] - mn) / rg * 104).toFixed(1)}`).join(" ");
-    const c = ys[ys.length - 1] >= ys[0] ? "var(--up)" : "var(--dn)";
-    $("#eq").innerHTML = `<polyline fill="none" stroke="${c}" stroke-width="2" points="${pts}"/>
-      <text x="4" y="12" fill="#8b98a5" font-size="11">${f(mx, 0)} $</text><text x="4" y="118" fill="#8b98a5" font-size="11">${f(mn, 0)} $</text>`;
-  } else $("#eq").innerHTML = `<text x="8" y="60" fill="#8b98a5" font-size="13">Henüz yeterli veri yok</text>`;
-  const P = d.positions || [];
-  $("#open").innerHTML = P.length ? `<table><tr><th>Coin</th><th>Yön</th><th class="r">Giriş</th><th class="r">Stop</th><th class="r">Hedef</th><th class="r">Anlık K/Z</th><th>Açılış</th></tr>` +
-    P.map(p => `<tr><td><b>${sym(p.symbol)}</b> <span class="dim">${p.market === "SPOT" ? "spot" : "vadeli"}</span></td><td>${dir(p.direction)}</td>
-      <td class="r">${px(p.entry_price)}</td><td class="r">${px(p.stop)}</td><td class="r">${px(p.take_profit)}</td>
-      <td class="r ${cl(p.unrealized)}">${sg(p.unrealized)} $</td><td>${tm(p.opened_ms)}</td></tr>`).join("") + `</table>`
-    : `<div class="empty">Şu an açık işlem yok — program uygun fırsat bekliyor.</div>`;
-  const T = d.trades || [];
-  $("#closed").innerHTML = T.length ? `<table><tr><th>Kapanış</th><th>Coin</th><th>Yön</th><th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th class="r">R</th><th>Neden</th></tr>` +
-    T.map(t => `<tr><td>${tm(t.closed_ms)}</td><td><b>${sym(t.symbol)}</b></td><td>${dir(t.direction)}</td><td class="r">${px(t.entry_price)}</td>
-      <td class="r">${px(t.exit_price)}</td><td class="r ${cl(t.realized_pnl)}">${sg(t.realized_pnl)} $</td><td class="r ${cl(t.r_multiple)}">${sg(t.r_multiple)}</td>
-      <td class="dim">${esc(EXIT[t.exit_reason] || t.exit_reason || "")}</td></tr>`).join("") + `</table>`
-    : `<div class="empty">Henüz kapanan işlem yok.</div>`;
-  const D = (d.days && (d.days.rows || d.days)) || [];
-  const rows = Array.isArray(D) ? D : [];
-  $("#days").innerHTML = rows.length ? `<table><tr><th>Gün</th><th class="r">Net</th><th class="r">Kapanan</th><th class="r">Kârlı</th></tr>` +
-    rows.map(r => { const n = r.net ?? r.realized; const lb = r.day_ms != null ? new Date(r.day_ms).toLocaleDateString("tr-TR", {timeZone:"UTC", weekday:"short", day:"2-digit", month:"short"}) : ""; return `<tr><td>${esc(lb)}</td><td class="r ${cl(n)}">${sg(n)} $</td>
-      <td class="r">${r.closed ?? "—"}</td><td class="r">${r.wins ?? "—"}</td></tr>`; }).join("") + `</table>` : `<div class="empty">Veri yok.</div>`;
-  const pf = (d.perf && d.perf.futures) || {};
-  $("#perf").innerHTML = pf.trades ? `<div class="grid" style="margin:0">` + [
-    ["Kazanma oranı", pf.win_rate != null ? "%" + Math.round(pf.win_rate * 100) : "—"], ["Net", sg(pf.net) + " $"],
-    ["Profit factor", f(pf.profit_factor)], ["İşlem başı ort.", sg(pf.ev_usd) + " $ · " + sg(pf.ev_r) + "R"],
-    ["Ort. kazanç / kayıp", f(pf.avg_win) + " / " + f(pf.avg_loss)], ["En büyük düşüş", pf.max_dd_pct != null ? "%" + f(pf.max_dd_pct, 1) : "—"],
-    ["En uzun zarar serisi", pf.max_loss_streak ?? "—"], ["Ort. süre", pf.avg_hold_h != null ? f(pf.avg_hold_h, 1) + " saat" : "—"],
-    ["Ödenen ücret", f(pf.fees) + " $"]
-  ].map(([k, v]) => `<div><div class="k">${k}</div><div style="font-weight:600">${v}</div></div>`).join("") + `</div>`
-    : `<div class="empty">Henüz işlem yok.</div>`;
+const EXN = {gate: "Gate", binance: "Binance", okx: "OKX", "bybit-spot": "Bybit", coinbase: "Coinbase", upbit: "Upbit"};
+function renderExVol(x) {
+  const rows = (x && x.rows) || [];
+  $("#exvolTot").textContent = x && x.total ? "(" + tr("exvol_total") + " " + fmtBig(x.total) + " $)" : "";
+  if (!rows.length) { $("#exvol").textContent = "—"; return; }
+  const mx = Math.max(...rows.map(r => r.vol || 0)) || 1;
+  $("#exvol").innerHTML = rows.map(r => `<span style="white-space:nowrap;margin-right:10px${r.ex === "gate" ? ";color:var(--cyan)" : ""}">` +
+    `${esc(EXN[r.ex] || r.ex)} <b>${fmtBig(r.vol)}</b> <span style="color:var(--dim)">${Math.round(100 * (r.vol || 0) / mx)}%</span></span>`).join("");
 }
-
-async function load(first) {
+async function refresh() {
   try {
-    const box = await fetchBox();
-    const d = await openBox(box, PW);
-    $("#gate").style.display = "none"; $("#app").style.display = "";
-    render(d);
-    if (first) store.set(PW);
-  } catch (e) {
-    if (e.message === "WRONG") { store.set(null); PW = null; $("#app").style.display = "none"; $("#gate").style.display = ""; $("#err").textContent = "Şifre yanlış."; }
-    else if (first) { $("#err").textContent = "Veri alınamadı, biraz sonra tekrar deneyin."; }
+    const d = await getJSON("/api/overview");
+    $("#lost").style.display = "none";
+    engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderManip(d.manip); renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
+    drawEquity(d.equity, ((d.backtest || {}).equity_curve) || null); TRADES = d.trades || []; renderRisk(d.engines.risk); renderBacktest(d.backtest);
+    renderIdeas(d.top_ideas || []); renderSignals(d.signals);
+    REG = d.regimes || {}; CTX = d.tech_context; renderSession(CTX); renderMStruct(d.market_struct);
+    WATCH = d.watch || [];
+    if (!SEL && WATCH.length) { const b = WATCH.find(w => w.symbol === "BTC_USDT" && w.market === "FUTURES") || WATCH[0]; SEL = b.market + "|" + b.symbol; }
+    renderWatch(); renderMacro(); renderShock(d.shock_z, d.shock_active); renderCmp(d.comparisons || []);
+    renderQuality(d.quality || []); renderImpact(d.impacts || []);
+    try { hudRender(d); } catch (e) { console.error(e); }
+  } catch (e) { $("#lost").style.display = "block"; }
+}
+const SET_ORDER = ["sizing_mode", "risk_per_trade_pct", "fixed_margin_usdt", "balance_pct_per_trade", "max_open_positions",
+  "max_leverage", "daily_max_loss_pct", "max_total_risk_pct", "max_same_direction", "allow_futures", "allow_spot"];
+function setMsgText(errs) {
+  return (errs || []).map(e => { const c = e[0], p = e[1] || {}; let x = tr("set_err_" + c), own = x !== "set_err_" + c;
+    if (!own) { x = tr("rrs_" + c); if (x === "rrs_" + c) x = c; }
+    for (const k in p) x = x.replace("{" + k + "}", k === "key" ? tr("set_" + p[k]) : p[k]); return (own && p.key ? tr("set_" + p.key) + ": " : "") + x; }).join(" · ");
+}
+function renderSettings() {
+  if (!SET || !SET.editable) { $("#setForm").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; $("#setSave").disabled = true; return; }
+  const v = SET.values, m = SET.meta;
+  $("#setForm").innerHTML = SET_ORDER.filter(k => m[k]).map(k => {
+    const kind = m[k].kind, val = v[k];
+    let inp;
+    if (kind === "choice") inp = `<select data-set="${k}">${m[k].spec.map(o => `<option value="${o}" ${o === val ? "selected" : ""}>${esc(tr("set_mode_" + o))}</option>`).join("")}</select>`;
+    else if (kind === "bool") inp = `<input type="checkbox" data-set="${k}" ${val ? "checked" : ""}>`;
+    else if (kind === "auto_int") inp = `<input type="text" data-set="${k}" value="${esc(val == null ? "auto" : val)}" placeholder="auto">`;
+    else inp = `<input type="number" data-set="${k}" value="${esc(val)}" min="${m[k].spec[0]}" max="${m[k].spec[1]}" step="${kind === "int" ? 1 : "any"}">`;
+    return `<label for="" data-row="${k}" title="${esc(tr("set_help_" + k))}">${esc(tr("set_" + k))}</label><span data-row="${k}">${inp}</span>`;
+  }).join("");
+  setModeView();
+  $("#setSave").disabled = !TOKEN || TOKEN.indexOf("JORVIS") >= 0;
+  $("#setHist").innerHTML = (SET.history || []).slice(0, 3).map(h => esc(h.ts.replace("T", " ")) + " — " +
+    Object.entries(h.changed || {}).map(([k, x]) => esc(tr("set_" + k)) + ": " + esc(x[0]) + " → " + esc(x[1])).join(", ")).join("<br>");
+}
+function setModeView() {
+  const sel = document.querySelector('[data-set="sizing_mode"]'); if (!sel) return;
+  const mode = sel.value, dep = {risk_pct: "risk_per_trade_pct", fixed_margin: "fixed_margin_usdt", balance_pct: "balance_pct_per_trade"};
+  for (const md in dep) document.querySelectorAll(`[data-row="${dep[md]}"]`).forEach(el => el.classList.toggle("off", md !== mode));
+  $("#setHelp").textContent = tr("set_help_mode_" + mode);
+}
+async function loadSettings() { try { SET = await getJSON("/api/settings/risk"); renderSettings(); } catch (e) {} }
+async function saveSettings() {
+  const body = {};
+  document.querySelectorAll("[data-set]").forEach(el => { const k = el.dataset.set;
+    const nv = el.type === "checkbox" ? el.checked : el.value;
+    const ov = SET.values[k];
+    if (String(nv) !== String(ov == null ? (k === "max_open_positions" ? "auto" : "") : ov)) body[k] = nv; });
+  if (!Object.keys(body).length) { $("#setMsg").innerHTML = `<span class="dim">${esc(tr("set_nochange"))}</span>`; return; }
+  $("#setSave").disabled = true;
+  try {
+    const r = await fetch("/api/settings/risk", {method: "POST", headers: {"Content-Type": "application/json", "X-Jorvis-Token": TOKEN}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if (d.ok) { $("#setMsg").innerHTML = `<span class="up">${esc(tr("set_saved"))}</span>` + ((d.warnings || []).length ? ` <span style="color:var(--amber)">${esc(setMsgText(d.warnings))}</span>` : ""); await loadSettings(); }
+    else $("#setMsg").innerHTML = `<span class="dn">${esc(setMsgText(d.errors))}</span>`;
+  } catch (e) { $("#setMsg").innerHTML = `<span class="dn">${esc(tr("conn_lost"))}</span>`; }
+  $("#setSave").disabled = false;
+}
+document.addEventListener("change", e => { if (e.target.dataset && e.target.dataset.set === "sizing_mode") setModeView(); });
+$("#setSave").addEventListener("click", saveSettings);
+$("#setReset").addEventListener("click", () => { $("#setMsg").innerHTML = ""; renderSettings(); });
+let REM = [];
+function renderRem() {
+  const pend = REM.filter(r => !r.done), box = $("#rem");
+  if (!REM.length) { box.style.display = "none"; return; }
+  box.style.display = "block";
+  box.style.borderColor = pend.length ? "var(--amber)" : "var(--line)";
+  $("#remHead").innerHTML = pend.length ? `<b style="color:var(--amber)">⚠ ${esc(tr("rem_title", {n: pend.length}))}</b><span class="dim" style="font-size:10px">${esc(tr("rem_hint"))}</span>`
+    : `<b class="up">✓ ${esc(tr("rem_all_done"))}</b>`;
+  $("#remList").innerHTML = REM.slice().sort((a, b) => (a.done - b.done) || (a.priority - b.priority)).map(r =>
+    `<div class="ri ${r.done ? "done" : ""}"><span>${r.done ? "✓" : r.priority === 1 ? "●" : r.priority === 2 ? "○" : "·"}</span><span class="tx">${esc(tr("rem_" + r.id))}${r.priority === 3 ? ` <span class="dim">(${esc(tr("rem_optional"))})</span>` : ""}${r.auto ? ` <span class="dim" style="font-size:10px">[${esc(tr("rem_auto"))}]</span>` : ""}</span>` +
+    (r.auto && r.auto_ok ? "" : `<button data-rem="${esc(r.id)}" data-done="${r.done ? 0 : 1}">${esc(tr(r.done ? "rem_undo" : "rem_done"))}</button>`) + `</div>`).join("");
+}
+async function loadRem(refresh) { try { REM = (await getJSON("/api/reminders" + (refresh ? "?refresh=1" : ""))).items || []; renderRem(); } catch (e) {} }
+document.addEventListener("click", async e => {
+  if (e.target.closest("#remHead")) { $("#rem").classList.toggle("open"); store.set("jorvis_rem_open", $("#rem").classList.contains("open") ? "1" : "0"); return; }
+  const b = e.target.closest("[data-rem]"); if (!b) return;
+  try { const r = await fetch("/api/reminders", {method: "POST", headers: {"Content-Type": "application/json", "X-Jorvis-Token": TOKEN}, body: JSON.stringify({id: b.dataset.rem, done: b.dataset.done === "1"})});
+    if (r.ok) { REM = (await r.json()).items || REM; renderRem(); } } catch (err) {}
+});
+function renderScore(sc) {
+  if (!sc || !sc.criteria) { $("#sc").innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; $("#scBadge").innerHTML = ""; return; }
+  $("#scBadge").innerHTML = sc.ready ? `<span class="up">✓ ${esc(tr("sc_ready"))}</span>` : `<span style="color:var(--amber)">${esc(tr("sc_not_ready", {ok: sc.passed, total: sc.criteria.length}))}</span>`;
+  const f = (v, d) => v == null ? "—" : (typeof v === "number" ? v.toFixed(d) : v);
+  const ci = sc.avg_r_ci || [];
+  let h = `<div class="kv"><div><span>${esc(tr("sc_trades"))}</span><b>${sc.trades}</b></div><div><span>${esc(tr("sc_winrate"))}</span><b>${sc.win_rate == null ? "—" : f(sc.win_rate, 1) + "%"}</b></div>
+    <div><span>${esc(tr("sc_pf"))}</span><b>${f(sc.profit_factor, 2)}</b></div><div><span>${esc(tr("sc_avg_r"))}</span><b>${f(sc.avg_r, 2)} <span class="dim" style="font-size:10px">[${f(ci[0], 2)}, ${f(ci[1], 2)}]</span></b></div>
+    <div><span>${esc(tr("sc_dd"))}</span><b>${f(sc.max_dd_pct, 1)}%</b></div><div><span>${esc(tr("sc_return"))}</span><b>${pct(sc.return_pct)}</b></div>
+    <div><span>${esc(tr("sc_streak"))}</span><b>${sc.max_losing_streak}</b></div></div>`;
+  h += `<div style="margin-top:8px">` + sc.criteria.map(c => { const v = Array.isArray(c.value) ? c.value.map(x => f(x, 2)).join(" / ") : f(c.value, typeof c.value === "number" && !Number.isInteger(c.value) ? 2 : 0);
+    return `<div class="rsn">${c.ok ? '<span class="up">✓</span>' : '<span class="dn">✗</span>'} ${esc(tr("crit_" + c.key, {v: v, tg: c.target}))}</div>`; }).join("") + `</div>`;
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("sc_note"))}</div>`;
+  $("#sc").innerHTML = h;
+}
+function renderSectors(rows) {
+  const el = $("#sectors"); if (!el) return;
+  if (!rows || !rows.length) { el.innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; return; }
+  const f = (v, d) => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(d), cl = v => (v || 0) >= 0 ? "up" : "dn";
+  el.innerHTML = `<table class="tt"><thead><tr><th>${esc(tr("sec_name"))}</th><th>${esc(tr("sec_med"))}</th><th>${esc(tr("sec_up"))}</th><th>${esc(tr("sec_w24"))}</th><th>${esc(tr("sec_top"))}</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td>${esc(tr("sec_" + r.sector) !== "sec_" + r.sector ? tr("sec_" + r.sector) : r.sector)} <span class="dim">${r.n}</span></td>
+      <td class="${cl(r.med24)}">${f(r.med24, 2)}%</td><td>${r.up_pct == null ? "—" : Math.round(r.up_pct) + "%"}</td>
+      <td class="${cl(r.ch24)}">${f(r.ch24, 2)}%</td><td class="dim">${r.top_sym ? esc(r.top_sym) + " " + f(r.top_ch24, 0) + "%" : "—"}</td></tr>`).join("") +
+    `</tbody></table><div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("sec_note"))}</div>`;
+}
+function renderManip(x) {
+  const el = $("#manip"); if (!el) return;
+  if (!x) { el.innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; return; }
+  const f = (v, d) => v == null ? "—" : Number(v).toFixed(d), k = v => v == null ? "—" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e4 ? (v / 1e3).toFixed(0) + "k" : Math.round(v).toString());
+  let h = `<div class="dim" style="font-size:10px">${esc(tr("mw_events"))}</div>`;
+  const ev = x.events || [];
+  h += ev.length ? ev.map(e => `<div class="rsn" data-k="${esc(e.market + "|" + e.symbol)}">${hhmm(e.t_ms)} <b>${esc(e.symbol.replace("_USDT", ""))}</b> <span class="dim">${e.market === "FUTURES" ? "perp" : "spot"}</span> <span class="${e.kind === "PUMP" ? "up" : "dn"}">${esc(tr("mw_" + e.kind))} ${e.ret15_pct > 0 ? "+" : ""}${f(e.ret15_pct, 1)}%</span> · ${f(e.vol_mult, 0)}x ${esc(tr("mw_vol"))}${e.ref_diff_bps == null ? "" : ` · ${esc(tr("mw_gap"))} ${f(e.ref_diff_bps, 0)} bps`} · ${esc(tr("mw_after"))} 1s ${f(e.ret_1h, 1)}% / 4s ${f(e.ret_4h, 1)}%</div>`).join("")
+    : `<div class="rsn dim">${esc(tr("mw_none"))}</div>`;
+  (x.stats || []).forEach(s2 => { h += `<div class="rsn dim">${esc(tr("mw_stat", {k: tr("mw_" + s2.kind), n: s2.n, r1: f(s2.r1, 2), r4: f(s2.r4, 2), rev: f(s2.rev, 2)}))}</div>`; });
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("mw_whales", {n: x.whale_coins || 0}))}</div>`;
+  const wh = x.whales || [];
+  h += wh.length ? wh.map(w => { const net = (w.wb || 0) - (w.ws || 0);
+      return `<div class="rsn"><b>${esc(w.coin)}</b> ${esc(tr("mw_whale_net"))} <span class="${net > 0 ? "up" : net < 0 ? "dn" : ""}">${net > 0 ? "+" : ""}${k(net)}$</span> (${w.wn || 0} ${esc(tr("mw_orders"))}) · ${esc(tr("mw_all_net"))} ${k((w.b || 0) - (w.s || 0))}$</div>`; }).join("")
+    : `<div class="rsn dim">${esc(tr("no_data"))}</div>`;
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("mw_note"))}</div>`;
+  el.innerHTML = h;
+}
+function renderPerf(p) {
+  const el = $("#perf"); if (!el) return;
+  const b = p && p.books && p.books.FUTURES;
+  if (!b || !b.trades) { el.innerHTML = `<div class="empty">${esc(tr("no_data"))}</div>`; return; }
+  const f = (v, d) => v == null ? "—" : Number(v).toFixed(d), cls = v => v == null ? "" : (v > 0 ? "up" : v < 0 ? "dn" : "");
+  const ci = b.ev_r_ci || [], kv = (k, v) => `<div><span>${esc(tr(k))}</span><b>${v}</b></div>`;
+  let h = `<div class="kv">` + [
+    kv("pf_net", `<span class="${cls(b.net)}">${f(b.net, 2)}$</span>`), kv("pf_growth", `${f(b.growth_pct, 2)}%`),
+    kv("pf_win", `${f(b.win_rate * 100, 1)}%`), kv("pf_pfac", f(b.profit_factor, 2)),
+    kv("pf_ev", `${f(b.ev_usd, 2)}$ · <span class="${cls(b.ev_r)}">${f(b.ev_r, 2)}R</span> <span class="dim" style="font-size:10px">[${f(ci[0], 2)}, ${f(ci[1], 2)}]</span>`),
+    kv("pf_avgwl", `${f(b.avg_win, 2)} / ${f(b.avg_loss, 2)}`), kv("pf_payoff", f(b.payoff, 2)),
+    kv("pf_dd", `${f(b.max_dd_pct, 1)}% · ${f(b.max_dd_usd, 0)}$`), kv("pf_recov", f(b.recovery_factor, 2)),
+    kv("pf_sharpe", `${f(b.sharpe, 2)} / ${f(b.sortino, 2)}`), kv("pf_calmar", f(b.calmar, 2)),
+    kv("pf_streak", b.max_loss_streak), kv("pf_hold", `${f(b.avg_hold_h, 1)} s`),
+    kv("pf_costs", `${f(b.fees, 2)}$ · ${f(b.funding, 2)}$ · ${f(b.avg_slip_bps, 1)} bps`),
+    kv("pf_ruin", b.risk_of_ruin_50 == null ? "—" : f(b.risk_of_ruin_50 * 100, 1) + "%")].join("") + `</div>`;
+  if (b.sharpe == null) h += `<div class="dim" style="font-size:10px">${esc(tr("pf_wait", {d: b.days || 0}))}</div>`;
+  const tbl = (key, obj) => { const e = Object.entries(obj || {}); if (!e.length) return "";
+    return `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr(key))}</div>` + e.map(([k, m]) =>
+      `<div class="rsn"><b>${esc(k)}</b> · ${m.trades} · ${f(m.win_rate * 100, 0)}% · <span class="${cls(m.net)}">${f(m.net, 1)}$</span> · ${f(m.ev_r, 2)}R</div>`).join(""); };
+  h += tbl("pf_by_session", p.by_session) + tbl("pf_by_regime", p.by_btc_regime) + tbl("pf_by_exit", p.by_exit) + tbl("pf_by_dir", p.by_direction) + tbl("pf_by_coin", p.by_coin);
+  const sh = Object.entries(p.shadow || {}).sort((a, c) => c[1].ev_r - a[1].ev_r);
+  if (sh.length) h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("pf_shadow"))}</div>` + sh.map(([k, m]) => { const c2 = m.ev_r_ci || [];
+    return `<div class="rsn"><b>${esc(tr("h_rcs_" + k) !== "h_rcs_" + k ? tr("h_rcs_" + k) : k)}</b> · ${m.trades} · ${f(m.win_rate * 100, 0)}% · <span class="${cls(m.ev_r)}">${f(m.ev_r, 2)}R</span> <span class="dim" style="font-size:10px">[${f(c2[0], 2)}, ${f(c2[1], 2)}]</span></div>`; }).join("");
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("pf_note"))}</div>`;
+  el.innerHTML = h;
+}
+function renderV2(mv, dec) {
+  const m = mv && mv.model, rp = mv && mv.report;
+  if (!m && !rp) { $("#v2").innerHTML = `<div class="empty">${esc(tr("v2_none"))}</div>`; $("#v2Badge").innerHTML = ""; return; }
+  if (rp && rp.error && !m) { $("#v2").innerHTML = `<div class="empty">${esc(tr("v2_err", {e: rp.error}))}</div>`; return; }
+  const acc = m && m.status === "accepted";
+  $("#v2Badge").innerHTML = acc ? `<span class="up">✓ ${esc(tr("v2_accepted"))}</span>` : `<span style="color:var(--amber)">${esc(tr("v2_shadow"))}</span>`;
+  const wf = (rp && rp.walk_forward) || {}, o = wf.oos || {}, b = wf.baseline || {};
+  const f = (v, d) => v == null ? "—" : Number(v).toFixed(d);
+  let h = `<div class="dim" style="font-size:10px">${esc(tr("v2_span", {d: f(wf.span_days, 0), s: rp ? rp.symbols : "—", n: wf.samples || "—"}))} · ${m ? new Date(m.trained_ms).toLocaleString(LANG) : ""}</div>`;
+  h += `<div class="kv" style="margin-top:6px"><div><span>${esc(tr("v2_oos_trades"))}</span><b>${o.trades ?? "—"}</b></div><div><span>${esc(tr("v2_oos_r"))}</span><b>${o.avg_r == null ? "—" : `<span class="${o.avg_r > 0 ? "up" : "dn"}">${f(o.avg_r, 3)}</span>`}</b></div>
+    <div><span>${esc(tr("v2_day_t"))}</span><b>${f(o.day_t, 2)}</b></div><div><span>${esc(tr("v2_pf"))}</span><b>${f(o.pf, 2)}</b></div>
+    <div><span>${esc(tr("v2_base"))}</span><b>${f(b.avg_r, 3)}</b></div><div><span>${esc(tr("v2_months"))}</span><b>${esc(wf.months_positive || "—")}</b></div></div>`;
+  const folds = wf.folds || [];
+  if (folds.length) { const mx = Math.max(0.3, ...folds.map(x => Math.abs(x.avg_r || 0)));
+    h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("v2_folds"))}</div><div style="display:flex;gap:2px;align-items:center;height:44px">` +
+      folds.map(x => { const v = x.avg_r || 0, hh = Math.max(2, Math.abs(v) / mx * 20);
+        return `<div title="${esc(new Date(x.from_ms).toISOString().slice(0, 7))}: ${x.trades} · ${f(x.avg_r, 3)}R" style="flex:1;display:flex;flex-direction:column;justify-content:center;height:44px"><div style="height:20px;display:flex;align-items:flex-end"><i style="display:block;width:100%;height:${v > 0 ? hh : 0}px;background:var(--green)"></i></div><div style="height:20px"><i style="display:block;width:100%;height:${v < 0 ? hh : 0}px;background:var(--red)"></i></div></div>`; }).join("") + `</div>`; }
+  const cr = wf.criteria || {};
+  h += `<div style="margin-top:4px">` + Object.entries(cr).map(([k, v]) => `<span class="tag">${v ? "✓" : "✗"} ${esc(tr("v2c_" + k))}</span>`).join("") + `</div>`;
+  if (m && m.top) h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("v2_top"))}</div>` + ["long", "short"].map(sd =>
+    `<div class="rsn"><b>${sd.toUpperCase()}</b>: ${(m.top[sd] || []).map(([k, w]) => `${esc(tr("f_" + k))} <span class="${w > 0 ? "up" : "dn"}">${w > 0 ? "+" : ""}${w.toFixed(3)}</span>`).join(" · ")}</div>`).join("");
+  const lv = mv && mv.live;
+  if (lv) { const tr2 = lv.shadow_trades || {}, ag = lv.signals_agree || {}, dg = lv.signals_disagree || {};
+    h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("v2_live_test", {h: lv.horizon_h}))}</div>`;
+    h += lv.n < 10 ? `<div class="rsn dim">${esc(tr("v2_live_wait", {n: lv.n}))}</div>` :
+      `<div class="kv"><div><span>${esc(tr("v2_live_n"))}</span><b>${lv.n}</b></div><div><span>IC L / S</span><b>${f(lv.ic_long, 3)} / ${f(lv.ic_short, 3)}</b></div>
+       <div><span>${esc(tr("v2_live_shadow"))}</span><b>${tr2.trades ?? 0} · ${f(tr2.avg_r, 3)}R</b></div>
+       <div><span>${esc(tr("v2_live_mom"))}</span><b>${(lv.momentum_trades || {}).trades ?? 0} · ${f((lv.momentum_trades || {}).avg_r, 3)}R</b></div>
+       <div><span>${esc(tr("v2_live_pos"))}</span><b>L ${f(lv.avg_rl_when_pos, 3)} / S ${f(lv.avg_rs_when_pos, 3)}</b></div>
+       <div><span>${esc(tr("v2_live_all"))}</span><b>L ${f(lv.avg_rl_all, 3)} / S ${f(lv.avg_rs_all, 3)}</b></div></div>`;
+    if ((ag.n || 0) + (dg.n || 0) > 0) h += `<div class="rsn">${esc(tr("v2_sig_agree", {a: ag.n, ar: f(ag.avg_r, 2), d: dg.n, dr: f(dg.avg_r, 2)}))}</div>`; }
+  const pg = wf.plan_grid || [];
+  if (pg.length) h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("v2_plans"))}</div><table><tbody><tr class="dim"><td>${esc(tr("v2_plan"))}</td><td>${esc(tr("v2_all"))}</td><td>${esc(tr("v2_model"))}</td><td>${esc(tr("v2_mom"))}</td></tr>` +
+    pg.map(g => { const c = v => v == null ? "—" : `<span class="${v > 0 ? "up" : "dn"}">${v > 0 ? "+" : ""}${Number(v).toFixed(3)}</span>`;
+      return `<tr><td>${g.stop_atr}ATR · ${g.reward_risk}R · ${g.horizon_h}${esc(tr("v2_h"))}</td><td>L ${c(g.all_long)} S ${c(g.all_short)}</td><td>${c(g.model.avg_r)} <span class="dim">t ${f(g.model.day_t, 1)}</span></td><td>${c(g.momentum.avg_r)} <span class="dim">t ${f(g.momentum.day_t, 1)}</span></td></tr>`; }).join("") + `</tbody></table>`;
+  const pr = (dec && dec.model_v2 && dec.model_v2.preds) || [];
+  if (pr.length) h += `<div class="dim" style="margin-top:6px;font-size:10px">${esc(tr("v2_live"))}</div><table><tbody>` + pr.slice(0, 8).map(([s2, pl, ps]) =>
+    `<tr><td>${esc(s2.replace("_USDT", ""))}</td><td class="${pl > 0 ? "up" : "dim"}">L ${pl >= 0 ? "+" : ""}${pl.toFixed(2)}R</td><td class="${ps > 0 ? "up" : "dim"}">S ${ps >= 0 ? "+" : ""}${ps.toFixed(2)}R</td></tr>`).join("") + `</tbody></table>`;
+  h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr(acc ? "v2_note_on" : "v2_note_off"))}</div>`;
+  $("#v2").innerHTML = h;
+}
+function renderAlerts(orc) {
+  const box = $("#alerts"), al = (orc && orc.alerts) || [];
+  if (!al.length) { box.style.display = "none"; box.innerHTML = ""; return; }
+  box.style.display = "block";
+  box.innerHTML = al.map(a => `<div class="al ${a.level}"><b>${a.level === "crit" ? "⛔" : a.level === "warn" ? "⚠" : "ℹ"}</b><span>${esc(tr("al_" + a.code, a.params || {}))}</span><span class="tm">${esc(tr("alert_since"))} ${new Date(a.since * 1000).toLocaleTimeString(LANG, {hour: "2-digit", minute: "2-digit"})}</span></div>`).join("");
+}
+async function refreshNews() { try { NEWS = await getJSON("/api/news?limit=80"); renderNews(); } catch (e) {} }
+
+document.addEventListener("click", e => {
+  const r = e.target.closest("[data-k]"); if (r) { SEL = r.dataset.k; renderWatch(); refreshSymbol(); }
+  const iv = e.target.closest("[data-iv]"); if (iv) { IV = iv.dataset.iv; document.querySelectorAll("[data-iv]").forEach(b => b.classList.toggle("on", b === iv)); refreshSymbol(); }
+  const nf = e.target.closest("[data-nf]"); if (nf) { NEWSF = nf.dataset.nf; document.querySelectorAll("[data-nf]").forEach(b => b.classList.toggle("on", b === nf)); renderNews(); }
+});
+$("#lang").addEventListener("change", async e => { store.set("jorvis_lang", e.target.value); await loadUI(e.target.value); renderSettings(); renderRem(); renderWatch(); renderMacro(); renderNews(); refresh(); refreshSymbol(); });
+window.addEventListener("resize", () => refreshSymbol());
+setInterval(() => { $("#clock").textContent = new Date().toLocaleTimeString(LANG); }, 1000);
+
+/* ===== HUD ===== */
+let HUD = null, HUDSTART = 10000, SPH = {pts: [], nodes: [], rot: 0, hover: null, proj: []}, STKDC = null;
+function hP(v, d = 2) { return v == null || isNaN(v) ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(d); }
+function hCls(v) { return v == null ? "" : v > 0 ? "up" : v < 0 ? "dn" : ""; }
+function hDur(ms) { if (ms == null) return "—"; const m = ms / 60000; return m < 60 ? Math.round(m) + "dk" : m < 1440 ? (m / 60).toFixed(1) + "s" : (m / 1440).toFixed(1) + "g"; }
+function hSpark(c, vals, col, base) {
+  const [x, W, H] = sizeCanvas(c); x.clearRect(0, 0, W, H);
+  const v = vals.filter(a => a != null); if (v.length < 2) { x.fillStyle = "#4b6280"; x.font = "10px monospace"; x.fillText(tr("h_wait_data"), 2, H / 2 + 3); return; }
+  let lo = Math.min(...v, base ?? Infinity), hi = Math.max(...v, base ?? -Infinity); if (hi === lo) { hi += 1; lo -= 1; }
+  const yy = val => 3 + (hi - val) / (hi - lo) * (H - 6), xx = i => i / (v.length - 1) * (W - 2) + 1;
+  if (base != null) { x.strokeStyle = "rgba(111,134,166,.45)"; x.setLineDash([2, 3]); x.beginPath(); x.moveTo(0, yy(base)); x.lineTo(W, yy(base)); x.stroke(); x.setLineDash([]); }
+  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, col + "55"); g.addColorStop(1, col + "00");
+  x.beginPath(); v.forEach((a, i) => i ? x.lineTo(xx(i), yy(a)) : x.moveTo(xx(i), yy(a))); x.lineTo(xx(v.length - 1), H); x.lineTo(xx(0), H); x.closePath(); x.fillStyle = g; x.fill();
+  x.beginPath(); v.forEach((a, i) => i ? x.lineTo(xx(i), yy(a)) : x.moveTo(xx(i), yy(a))); x.strokeStyle = col; x.lineWidth = 1.4; x.stroke(); x.lineWidth = 1;
+}
+function hudRender(d) {
+  const h = d.hud || {}; HUD = h;
+  const rs = d.engines.risk || {}, pf = rs.portfolio || {}, orc = d.engines.orchestrator || {}, tri = orc.trial || {};
+  if (pf.start_capital) HUDSTART = pf.start_capital;
+  const btc = WATCH.find(w => w.symbol === "BTC_USDT" && w.market === "FUTURES");
+  $("#hBtc").innerHTML = btc ? `${fmtNum(btc.last, 0)} <small class="${hCls(btc.change_pct_24h)}" style="font-size:10px">${hP(btc.change_pct_24h)}%</small>` : "—";
+  $("#hEq").textContent = pf.equity_live != null ? fmtNum(pf.equity_live, 0) + " $" : "—";
+  const td0 = (d.days || [])[0], tdn = td0 && (Date.now() - td0.day_ms) < 86400000 ? td0.net : pf.day_pnl;  // gun sonu kutusuyla ayni hesap
+  $("#hDay").innerHTML = tdn != null ? `<span class="${hCls(tdn)}">${hP(tdn)} $</span>` : "—";
+  $("#hRisk").innerHTML = pf.open_risk != null ? `${fmtNum(pf.open_risk, 0)} $ <small class="dim" style="font-size:10px">${pf.equity_live ? (pf.open_risk / pf.equity_live * 100).toFixed(1) + "%" : ""}</small>` : "—";
+  $("#hTrial").textContent = tri.day ? `${tri.day}/${tri.planned_days || 60} · ${tri.uptime_pct ?? "—"}%` : "—";
+  const m2 = (d.model_v2 || {}).model; $("#hModel").innerHTML = !m2 ? "—" : m2.status === "accepted" ? `<span class="up">${esc(tr("h_v2_on"))}</span>` : `<span style="color:var(--amber)">${esc(tr("h_v2_shadow"))}</span>`;
+  // canli akis
+  const fd = (h.feed || []).map(e => `${hhmm(e.ts_ms)} ${e.symbol.replace("_USDT", "")} ${tr("dec_" + (e.prev || "BEKLE"))}→${tr("dec_" + e.decision)} (${hP(e.score)})`);
+  const tp = (h.tape || []).slice(0, 8).map(t => t.status === "OPEN" ? `${hhmm(t.opened_ms)} ${tr("h_opened")} ${t.symbol.replace("_USDT", "")} ${t.direction}` : `${hhmm(t.closed_ms)} ${tr("h_closed")} ${t.symbol.replace("_USDT", "")} ${hP(t.realized_pnl)}$ ${hP(t.r_multiple)}R`);
+  const all = [...tp, ...fd]; $("#hFeed").textContent = all.length ? all.join("   ◆   ") : tr("h_feed_empty");
+  // cuzdan
+  const cl = h.closed || {}, real = (pf.equity_live != null ? pf.equity_live - HUDSTART : null);
+  $("#hPnl").textContent = real == null ? "—" : (real >= 0 ? "+$" : "-$") + fmtNum(Math.abs(real), 2); $("#hPnl").className = "wbig " + hCls(real);
+  $("#hPnlSub").innerHTML = `${esc(tr("h_realized"))} <b class="${hCls(cl.p)}">${hP(cl.p)}$</b> · ${esc(tr("h_unreal"))} <b class="${hCls(pf.unrealized)}">${hP(pf.unrealized)}$</b> · ${esc(tr("h_avg"))} ${hP(h.avg_pnl)}$ · ${esc(tr("h_med"))} ${hP(h.med_pnl)}$`;
+  $("#hN").textContent = cl.n ?? 0; $("#hWin").textContent = cl.n ? Math.round(cl.w / cl.n * 100) + "%" : "—";
+  $("#hAvgR").innerHTML = `<span class="${hCls(cl.r)}">${cl.r == null ? "—" : hP(cl.r) + "R"}</span>`; $("#hHold").textContent = hDur(h.avg_hold_ms);
+  $("#hOpen").textContent = pf.open_count ?? (rs.positions || []).length; $("#hCap").textContent = fmtNum(HUDSTART, 0) + " $";
+  $("#hWalletR").textContent = tr("mode_paper");
+  const ser = (h.series || []).filter(a => a[1] != null && a[1] > HUDSTART * 0.5);  // sermaye degisikligi oncesi noktalari ayikla
+  hSpark($("#hEqC"), ser.map(s => s[1]), "#22ff9a", HUDSTART);
+  // hazirlik karnesi
+  renderHudScore(d.scorecard); renderDays(d.days); renderSpot(d.spot); renderMirror(d.mirror); renderMissed(d.missed); renderRace(d.race); renderAdaptive((d.race || {}).adaptive_rules); renderSelfAudit(d.race || {});
+  // metrik kartlari
+  const last = a => a.length ? a[a.length - 1] : null, col = (k, i) => ser.map(s => s[i]);
+  const dirs = (h.decisions || []).reduce((a, r) => (a[r.decision] = (a[r.decision] || 0) + 1, a), {});
+  const cards = [
+    ["h_m_equity", "h_m_equity_d", fmtNum(last(col(0, 1)), 0) + "$", col(0, 1), "#22ff9a", HUDSTART, "var(--green)"],
+    ["h_m_risk", "h_m_risk_d", fmtNum(last(col(0, 2)), 0) + "$", col(0, 2), "#ffc23d", null, "var(--amber)"],
+    ["h_m_open", "h_m_open_d", String(last(col(0, 3)) ?? "—"), col(0, 3), "#22e6ff", null, "var(--cyan)"],
+    ["h_m_day", "h_m_day_d", hP(last(col(0, 4))) + "$", col(0, 4), "#a875ff", 0, "var(--violet)"],
+  ];
+  if (!$("#hSpk").children.length) $("#hSpk").innerHTML = cards.map((c, i) => `<div class="spk" style="border-left-color:${c[6]}"><div class="t"><span>${esc(tr(c[0]))}</span><b id="hSpkV${i}" style="color:${c[6]}"></b></div><small>${esc(tr(c[1]))}</small><canvas id="hSpkC${i}" height="34"></canvas></div>`).join("")
+    + `<div class="spk" style="border-left-color:var(--red)"><div class="t"><span>${esc(tr("h_m_dirs"))}</span><b id="hDirs"></b></div><small>${esc(tr("h_m_dirs_d"))}</small></div>`;
+  cards.forEach((c, i) => { $("#hSpkV" + i).textContent = c[2]; hSpark($("#hSpkC" + i), c[3], c[4], c[5]); });
+  $("#hDirs").innerHTML = `<span class="up">${dirs.LONG || 0}</span> / <span class="dn">${dirs.SHORT || 0}</span> / <span class="dim">${dirs.BEKLE || 0}</span>`;
+  // yorunge: acik pozisyonlar + fikirler
+  const ps = rs.positions || [];
+  $("#hOrbPos").innerHTML = ps.length ? ps.map(p => { const r = p.risk_usd ? p.unrealized / p.risk_usd : null, c = p.direction === "LONG" ? "var(--green)" : "var(--red)", w = Math.min(Math.abs(r || 0), 2) / 2 * 50;
+      return `<div class="orb" data-k="${esc(p.market + "|" + p.symbol)}" style="border-left-color:${c}"><b>${esc(p.symbol.replace("_USDT", ""))} <span style="color:${c};font-size:10px">${esc(tr("dec_" + p.direction))}</span></b><span class="v ${hCls(p.unrealized)}">${hP(p.unrealized)}$</span>
+      <small>${esc(tr("entry"))} ${fmtNum(p.entry_price)} · ${esc(tr("stop"))} ${fmtNum(p.stop)} · ${r == null ? "" : hP(r) + "R"}${p.be_moved ? " · " + esc(tr("be")) : ""}</small>
+      <div class="rbar"><i style="${(r || 0) >= 0 ? "left:50%" : "right:50%"};width:${w}%;background:${(r || 0) >= 0 ? "var(--green)" : "var(--red)"}"></i></div></div>`; }).join("")
+    : `<div class="hint">${esc(tr("h_no_pos"))}</div>`;
+  const ids = (d.top_ideas || []).slice(0, 5);
+  $("#hOrbIdeas").innerHTML = ids.length ? ids.map(r => `<div class="orb" data-k="${esc(r.market + "|" + r.symbol)}" style="border-left-color:${r.score > 0 ? "var(--green)" : "var(--red)"}"><b>${esc(r.symbol.replace("_USDT", ""))} <span class="dim" style="font-size:10px">${esc(tr("dec_" + r.decision))}</span></b><span class="v ${hCls(r.score)}">${hP(r.score)}</span><small>${esc(rsnText((r.reasons || [])[0]))}</small></div>`).join("") : `<div class="hint">${esc(tr("no_data"))}</div>`;
+  $("#hShellR").textContent = tr("h_shell_r", {n: (h.decisions || []).length});
+  sphereNodes(h.decisions || []);
+  // islem kaydi
+  const tape = h.tape || [];
+  $("#hTape").innerHTML = tape.length ? tape.map(t => `<tr data-k="${esc(t.market + "|" + t.symbol)}"><td class="dim">${hhmm(t.status === "OPEN" ? t.opened_ms : t.closed_ms)}</td><td style="text-align:left">${esc(t.symbol.replace("_USDT", ""))}</td>
+      <td class="${t.direction === "LONG" ? "up" : "dn"}">${esc(tr("dec_" + t.direction))}</td><td>${t.status === "OPEN" ? `<span class="topic">${esc(tr("h_st_open"))}</span>` : `<span class="dim">${esc(tr("exit_" + t.exit_reason))}</span>`}</td>
+      <td>${fmtNum(t.entry_price)}</td><td>${t.exit_price == null ? "—" : fmtNum(t.exit_price)}</td><td class="${hCls(t.realized_pnl)}">${t.realized_pnl == null ? "—" : hP(t.realized_pnl)}</td><td class="${hCls(t.r_multiple)}">${t.r_multiple == null ? "—" : hP(t.r_multiple)}</td>
+      <td class="dim">${hDur((t.closed_ms || Date.now()) - t.opened_ms)}</td></tr>`).join("") : `<tr><td colspan="9" class="empty">${esc(tr("no_data"))}</td></tr>`;
+  const lt = tape.find(t => t.status === "CLOSED");
+  $("#hTapeF").innerHTML = `<div><small>${esc(tr("h_f_last"))}</small><b class="${hCls(lt && lt.realized_pnl)}">${lt ? hP(lt.realized_pnl) + "$" : "—"}</b></div><div><small>${esc(tr("h_f_avgmed"))}</small><b>${hP(h.avg_pnl)} / ${hP(h.med_pnl)}</b></div>
+    <div><small>${esc(tr("h_f_since"))}</small><b>${cl.t0 ? new Date(cl.t0).toLocaleDateString(LANG) : "—"}</b></div><div><small>${esc(tr("h_f_perday"))}</small><b>${cl.n && cl.t0 ? (cl.n / Math.max(1, (Date.now() - cl.t0) / 86400000)).toFixed(1) : "—"}</b></div>`;
+  $("#hStSum").innerHTML = `<div><small>LONG</small><b class="up">${dirs.LONG || 0}</b></div><div><small>SHORT</small><b class="dn">${dirs.SHORT || 0}</b></div><div><small>${esc(tr("dec_BEKLE"))}</small><b class="dim">${dirs.BEKLE || 0}</b></div>`;
+}
+function renderDays(ds) {
+  ds = ds || [];
+  const dn = ms => new Date(ms + 43200000).toLocaleDateString(LANG, {day: "2-digit", month: "short", weekday: "short"});
+  const big = (el, r) => { $(el).textContent = r ? (r.net >= 0 ? "+" : "−") + fmtNum(Math.abs(r.net), 2) + " $" : "—"; $(el).className = "big " + (r ? hCls(r.net) : ""); };
+  const ex = r => r ? `${esc(tr("h_d_closed_ex", {n: r.closed, w: r.wins}))} <b class="${hCls(r.realized)}">${hP(r.realized)}$</b><br>${esc(tr("h_d_open_ex", {n: r.end_open ?? 0}))} <b class="${hCls(r.open_change)}">${hP(r.open_change)}$</b><br><span class="dim">${esc(tr("h_d_pct", {p: r.end_equity ? hP(r.net / (r.end_equity - r.net) * 100) : "—"}))}</span>` : `<span class="dim">${esc(tr("no_data"))}</span>`;
+  const today = ds[0] && (Date.now() - ds[0].day_ms) < 86400000 ? ds[0] : null, yday = today ? ds[1] : ds[0];
+  big("#dToday", today); $("#dTodayEx").innerHTML = ex(today) + (today ? `<br><span class="dim">${esc(tr("h_d_live"))}</span>` : "");
+  big("#dYday", yday); $("#dYdayEx").innerHTML = ex(yday);
+  const mx = Math.max(1, ...ds.map(r => Math.abs(r.net)));
+  $("#dTab").innerHTML = ds.length ? ds.map(r => `<tr><td style="text-align:left">${esc(dn(r.day_ms))}</td><td class="${hCls(r.net)}"><b>${hP(r.net)}$</b></td>
+    <td style="text-align:left;width:90px"><span class="bar" style="width:${Math.abs(r.net) / mx * 80}px;background:${r.net >= 0 ? "var(--green)" : "var(--red)"}"></span></td>
+    <td class="${hCls(r.realized)}">${hP(r.realized)}</td><td class="${hCls(r.open_change)}">${hP(r.open_change)}</td><td>${r.closed} <span class="dim">(${r.wins}✓)</span></td><td>${r.end_equity == null ? "—" : fmtNum(r.end_equity, 0)}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderMirror(mr) {
+  mr = mr || {}; const st = mr.state || {}, rows = mr.rows || [];
+  const S = st.state || "KAPALI";
+  const col = S === "CALISIYOR" ? "var(--green)" : S === "HATA" ? "var(--red)" : "var(--amber)";
+  $("#mirState").innerHTML = `<span style="color:${col}">● ${esc(tr("h_mis_" + S))}</span>${st.why ? ` <span class="dim">(${esc(tr("h_miw_" + st.why))})</span>` : ""}${st.error ? ` <span class="dn" title="${esc(st.error)}">${esc(String(st.error).slice(0, 60))}</span>` : ""}`;
+  const b = v => v == null ? "—" : hP(v);
+  $("#mirSum").innerHTML = `<div><small>${esc(tr("h_mi_bal"))}</small><b>${st.balance == null ? "—" : fmtNum(st.balance, 2)} USDT</b></div>
+    <div><small>${esc(tr("h_mi_cnt"))}</small><b>${st.open ?? 0} / ${st.closed ?? 0} / <span class="dim">${st.skipped ?? 0}</span></b></div>
+    <div><small>${esc(tr("h_mi_aes"))}</small><b class="${(st.avg_entry_slip_bps || 0) > 0 ? "dn" : "up"}">${b(st.avg_entry_slip_bps)} bps</b></div>
+    <div><small>${esc(tr("h_mi_axs"))}</small><b class="${(st.avg_exit_slip_bps || 0) > 0 ? "dn" : "up"}">${b(st.avg_exit_slip_bps)} bps</b></div>
+    <div><small>${esc(tr("h_mi_tp"))}</small><b class="${hCls(st.pnl)}">${b(st.pnl)} $</b> <span class="dim">/ ${esc(tr("h_mi_pp"))} ${b(st.paper_pnl_scaled)} $</span></div>
+    <div><small>${esc(tr("h_mi_fee"))}</small><b>${st.fees == null ? "—" : fmtNum(st.fees, 3)} $</b></div>`;
+  $("#mirTab").innerHTML = rows.length ? rows.map(r => `<tr><td style="text-align:left">${esc(r.symbol.replace("_USDT", ""))}</td><td class="${r.direction === "LONG" ? "up" : "dn"}">${esc(tr("dec_" + r.direction))}</td>
+    <td>${esc(tr("h_mist_" + r.status))}${r.reason ? ` <span class="dim">${esc(tr("h_mir_" + r.reason))}</span>` : ""}${r.exit_reason === "EXCHANGE_STOP" ? ` <span class="dn">${esc(tr("h_mi_exstop"))}</span>` : ""}</td>
+    <td>${r.contracts ?? "—"}</td><td>${r.paper_entry_px == null ? "—" : fmtNum(r.paper_entry_px)}</td><td>${r.entry_px == null ? "—" : fmtNum(r.entry_px)}</td>
+    <td class="${(r.entry_slip_bps || 0) > 0 ? "dn" : "up"}">${b(r.entry_slip_bps)}</td><td>${r.stop_px == null ? "—" : fmtNum(r.stop_px)}</td>
+    <td>${r.exit_px == null ? "—" : fmtNum(r.exit_px)}</td><td class="${(r.exit_slip_bps || 0) > 0 ? "dn" : "up"}">${b(r.exit_slip_bps)}</td>
+    <td class="${hCls(r.pnl)}">${b(r.pnl)}</td><td class="dim">${b(r.paper_pnl_scaled)}</td></tr>`).join("")
+    : `<tr><td colspan="12" class="empty">${esc(tr(S === "CALISIYOR" ? "h_mi_wait" : "no_data"))}</td></tr>`;
+}
+function msDetail(r) {
+  let d = {}; try { d = JSON.parse(r.detail || "{}"); } catch (e) {}
+  const c = k => esc(tr("comp_" + k));
+  switch (r.reason) {
+    case "not_watched": return esc(tr("h_msd_nw", {rank: d.rank, top: d.top_n, vol: fmtBig(d.vol24)}));
+    case "below_threshold": return esc(tr("h_msd_bt", {s: hP(d.score), t: d.threshold})) + ((d.against || []).length ? " · " + esc(tr("h_msd_against")) + " " + d.against.map(a => c(a[0]) + " " + hP(a[1])).join(", ") : "");
+    case "wrong_direction": return esc(tr("h_msd_wd", {d: tr("dec_" + d.decision), s: hP(d.score)}));
+    case "risk_rejected": return esc(tr("h_msd_rr")) + " " + esc(tr("rrs_" + d.reason));
+    case "exec_skipped": return esc(tr("h_msd_es")) + " " + esc(d.skip_reason || "");
+    case "early_exit": return esc(tr("h_msd_ee", {r: tr("exit_" + d.exit_reason), p: hP(d.pnl)}));
+    default: return "";
   }
 }
-async function start(pw) {
-  if (!window.crypto || !crypto.subtle || !window.DecompressionStream) { $("#err").textContent = "Tarayıcınız çok eski; lütfen güncelleyin."; return; }
-  PW = pw; $("#err").textContent = "Açılıyor…";
-  await load(true);
-  if (PW) { $("#err").textContent = ""; clearInterval(TIMER); TIMER = setInterval(() => load(false), 120000); }
+function renderMissed(m) {
+  if (!m) { $("#msWhy").innerHTML = `<div class="hint">${esc(tr("h_ms_wait"))}</div>`; $("#msTab").innerHTML = ""; $("#msFair").innerHTML = ""; return; }
+  const lr = m.last_run || {};
+  $("#msWhen").textContent = tr("h_ms_when", {d: m.days, n: (m.universe || {}).n ?? "—", w: (m.universe || {}).w ?? "—", t: lr.ts_ms ? hhmm(lr.ts_ms) : "—"});
+  const by = (m.by_reason || []).filter(r => r.reason !== "caught"), mx = Math.max(1, ...by.map(r => r.n));
+  $("#msWhy").innerHTML = by.length ? by.map(r => `<div class="orb" style="border-left-color:var(--amber);cursor:default"><b>${esc(tr("h_msr_" + r.reason))}</b><span class="v">${r.n}</span>
+      <small>${esc(tr("h_msx_" + r.reason))} · ${esc(tr("h_ms_avgmove"))} %${Number(r.mv || 0).toFixed(1)}</small>
+      <div class="rbar"><i style="left:0;width:${r.n / mx * 100}%;background:var(--amber)"></i></div></div>`).join("") : `<div class="hint">${esc(tr("h_ms_none"))}</div>`;
+  $("#msCaught").textContent = tr("h_ms_caught", {c: m.caught || 0, t: m.total || 0});
+  const rs = m.recent || [];
+  $("#msTab").innerHTML = rs.length ? rs.map(r => { let nw = []; try { nw = JSON.parse(r.news || "[]"); } catch (e) {}
+    return `<tr data-k="FUTURES|${esc(r.symbol)}"><td class="dim">${new Date(r.t0_ms + 3600000).toLocaleString(LANG, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td><td style="text-align:left">${esc(r.symbol.replace("_USDT", ""))}</td>
+      <td class="${r.direction === "LONG" ? "up" : "dn"}">${esc(tr("dec_" + r.direction))}</td><td class="up">%${Number(r.move_pct).toFixed(1)}</td><td class="dim">${r.hours}s</td>
+      <td style="text-align:left;white-space:normal;font-size:10px"><b style="color:var(--amber)">${esc(tr("h_msr_" + r.reason))}</b><br><span class="dim">${msDetail(r)}</span></td>
+      <td style="text-align:left;white-space:normal;font-size:10px;max-width:220px">${nw.length ? nw.map(n => `<span title="${esc(n.title)}">📰 ${esc(String(n.title).slice(0, 60))}</span>`).join("<br>") : `<span class="dim">${esc(tr("h_ms_nonews"))}</span>`}</td></tr>`; }).join("")
+    : `<tr><td colspan="7" class="empty">${esc(tr("h_ms_none"))}</td></tr>`;
+  const fr = m.fair || [];
+  $("#msFair").innerHTML = fr.length ? fr.map(g => { const good = g.win_rate >= 40 && g.avg_r > 0.15, col = good ? "var(--green)" : g.win_rate < 30 ? "var(--red)" : "var(--dim)";
+    return `<div class="crit" style="grid-template-columns:1fr 70px 70px"><span>${esc(tr("h_msg_" + g.group))} <span class="dim">(${g.n})</span></span><span style="color:${col};text-align:right">%${g.win_rate}</span><span class="${hCls(g.avg_r)}" style="text-align:right">${hP(g.avg_r)}R</span></div>`; }).join("")
+    : `<div class="hint">${esc(tr("h_ms_wait"))}</div>`;
 }
-$("#go").onclick = () => $("#pw").value && start($("#pw").value);
-$("#pw").onkeydown = e => { if (e.key === "Enter") $("#go").click(); };
-$("#out").onclick = () => { store.set(null); location.reload(); };
-const saved = store.get(); if (saved) start(saved);
+const RC_MAP = {coinler_arasi_mom: ["coinler_arasi_mom", "top5"], momentum_btc: ["momentum_7g_btc", "thr=1.0"], oi_yeni_para: ["oi_yeni_para", "15%/3%"],
+  fonlama_tersine: ["fonlama_tersine", "0.03%"], tasfiye_tepki: ["tasfiye_tepki", "z4"], kirilim_72s: ["kirilim", "72s"], dusus_sonrasi_donus: ["dusus_sonrasi_donus", "15%/12s"], yukselenleri_al: ["yukselenleri_al", "+10%/24s"], sert_dusus_tepki: ["sert_dusus_tepki", "3σ +3%/-3%/24s"], RASTGELE: ["RASTGELE (kiyas)", "p1%"]};
+function renderRace(rc) {
+  rc = rc || {}; const sh = rc.shadow_summary, tn = rc.tournament;
+  if (!sh && !tn) { $("#rcTab").innerHTML = `<tr><td colspan="10" class="empty">${esc(tr("h_ms_wait"))}</td></tr>`; return; }
+  $("#rcWhen").textContent = tr("h_rc_when", {s: sh && sh.since_ms ? new Date(sh.since_ms).toLocaleString(LANG, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—",
+    t: tn ? new Date(tn.ts_ms).toLocaleString(LANG, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—"});
+  const live = {}; ((sh || {}).strats || []).forEach(x => live[x.strat] = x);
+  const hist = name => { const m = RC_MAP[name]; if (!m || !tn) return null; return ((tn.results || {})[m[0]] || []).find(v => v.variant === m[1]) || null; };
+  const c = v => v == null ? '<span class="dim">—</span>' : `<span class="${hCls(v)}">${hP(v, 3)}</span>`;
+  $("#rcTab").innerHTML = Object.keys(RC_MAP).map(k => { const h = hist(k) || {}, l = live[k] || {};
+    return `<tr style="cursor:default"><td style="text-align:left"><b>${esc(tr("h_rcs_" + k))}</b><br><span class="dim" style="font-size:10px">${esc(tr("h_rcx_" + k))}</span></td>
+      <td>${h.n ?? "—"}</td><td>${c(h.avg_r)}</td><td>${c(h.excess_r)}</td><td class="dim">${h.ex_first == null ? "—" : hP(h.ex_first, 3)} / ${h.ex_second == null ? "—" : hP(h.ex_second, 3)}</td>
+      <td>${l.closed ?? 0} <span class="dim">(+${l.open ?? 0})</span></td><td>${l.win == null ? "—" : "%" + l.win}</td><td>${c(l.avg_r)}</td><td>${c(l.sum_r)}</td><td>${c(l.excess_r)}</td></tr>`; }).join("");
+}
+function renderAdaptive(ad) {
+  if (!ad || !ad.rules) { $("#adTab").innerHTML = `<tr><td colspan="6" class="empty">${esc(tr("h_ms_wait"))}</td></tr>`; $("#adWhen").textContent = ""; return; }
+  $("#adWhen").textContent = tr("h_ad_when", {d: ad.window_days, n: ad.samples, t: new Date(ad.ts_ms).toLocaleString(LANG, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})});
+  $("#adTab").innerHTML = Object.entries(ad.rules).map(([k, v]) => `<tr style="cursor:default"><td style="text-align:left"><b>${esc(tr("h_adr_" + k))}</b><br><span class="dim" style="font-size:10px">${esc(tr("h_ad_blocks", {d: v.block}))}</span></td>
+    <td>${v.active ? `<span class="down"><b>${esc(tr("h_ad_on"))}</b></span>` : `<span class="dim">${esc(tr("h_ad_off"))}</span>`}</td>
+    <td>${v.n}</td><td>${v.days}</td><td class="${v.effect_r == null ? "dim" : v.effect_r < 0 ? "down" : "up"}">${v.effect_r == null ? "—" : hP(v.effect_r, 2) + "R"}</td><td>${v.t == null ? "—" : v.t}</td></tr>`).join("");
+}
+function renderSelfAudit(rc) {
+  const sa = rc.sudden_audit, ni = rc.news_impact_summary, when = t => new Date(t).toLocaleString(LANG, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
+  if (!sa) { $("#saTab").innerHTML = `<tr><td colspan="4" class="empty">${esc(tr("h_ms_wait"))}</td></tr>`; $("#saWhen").textContent = ""; }
+  else {
+    $("#saWhen").textContent = tr("h_sa_when", {h: sa.hours, t: when(sa.ts_ms)});
+    $("#saTab").innerHTML = (sa.moves || []).length ? sa.moves.map(m => {
+      const ok = (m.kind || "").startsWith("YAKALADI");
+      return `<tr style="cursor:default"><td style="text-align:left"><b>${esc(m.symbol.replace("_USDT", ""))}</b></td>
+      <td class="${m.pct >= 0 ? "up" : "down"}">${hP(m.pct, 1)}% <span class="dim">/${m.window_h}s</span></td><td class="dim">${esc(m.start || "")}</td>
+      <td style="text-align:left;white-space:normal;font-size:10px" class="${ok ? "up" : "down"}">${esc(m.verdict)}</td></tr>`;
+    }).join("") : `<tr><td colspan="4" class="empty">${esc(tr("h_sa_none"))}</td></tr>`;
+  }
+  if (!ni) { $("#niTab").innerHTML = `<tr><td colspan="9" class="empty">${esc(tr("h_ms_wait"))}</td></tr>`; $("#nsTab").innerHTML = ""; $("#niWhen").textContent = ""; return; }
+  $("#niWhen").textContent = tr("h_ni_when", {d: ni.days, n: ni.impacts, t: when(ni.ts_ms)});
+  const pc = v => v == null ? `<td class="dim">—</td>` : `<td class="${v > 0 ? "up" : v < 0 ? "down" : ""}">${hP(v, 2)}%</td>`;
+  $("#niTab").innerHTML = (ni.topics || []).map(x => `<tr style="cursor:default"><td style="text-align:left"><b>${esc(tr("h_nt_" + x.topic) === "h_nt_" + x.topic ? x.topic : tr("h_nt_" + x.topic))}</b></td>
+    <td>${x.n}</td>${pc(x.post1)}${pc(x.post5)}${pc(x.post15)}${pc(x.post60)}<td>${x.up15_pct == null ? "—" : "%" + x.up15_pct}</td>
+    <td>${x.size_x == null ? "—" : x.size_x + "x"}</td><td>${x.priced_in_pct == null ? "—" : "%" + x.priced_in_pct}</td></tr>`).join("");
+  $("#nsTab").innerHTML = (ni.sources || []).map(x => `<tr style="cursor:default"><td style="text-align:left">${esc(x.source)}</td>
+    <td class="${x.delay_min_med == null ? "dim" : x.delay_min_med <= 2 ? "up" : x.delay_min_med >= 10 ? "down" : ""}">${x.delay_min_med == null ? "—" : fmtNum(x.delay_min_med, 1) + " dk"}</td>
+    <td>${x.n}</td><td>${x.first}</td></tr>`).join("");
+}
+function renderSpot(sp) {
+  if (!sp) { $("#spState").textContent = tr("h_sp_off"); $("#hSpot").textContent = "—"; return; }
+  const a = sp.account || {}, start = a.start_capital || 10000, pnl = a.equity_live != null ? a.equity_live - start : null;
+  $("#hSpot").innerHTML = a.equity_live == null ? "—" : `${fmtNum(a.equity_live, 0)} $ <small class="${hCls(pnl)}" style="font-size:10px">${hP(pnl)}$</small>`;
+  $("#spState").textContent = tr("h_sp_state", {c: fmtNum(start, 0)});
+  $("#spPnl").textContent = pnl == null ? "—" : (pnl >= 0 ? "+$" : "-$") + fmtNum(Math.abs(pnl), 2); $("#spPnl").className = "big " + hCls(pnl);
+  $("#spEx").innerHTML = `${esc(tr("h_sp_eq"))} <b>${fmtNum(a.equity_live, 2)} $</b> · ${esc(tr("h_realized"))} <b class="${hCls(a.realized)}">${hP(a.realized)}$</b> · ${esc(tr("h_unreal"))} <b class="${hCls(a.unrealized)}">${hP(a.unrealized)}$</b><br>`
+    + `${esc(tr("h_trades"))} <b>${sp.closed}</b> · ${esc(tr("h_winrate"))} <b>${sp.closed ? Math.round(sp.wins / sp.closed * 100) + "%" : "—"}</b> · ${esc(tr("h_avgr"))} <b class="${hCls(sp.avg_r)}">${sp.avg_r == null ? "—" : hP(sp.avg_r) + "R"}</b>`;
+  hSpark($("#spEq"), (sp.series || []).map(x => x[1]), "#22e6ff", start);
+  const ps = sp.positions || [];
+  $("#spPos").innerHTML = ps.length ? ps.map(p => `<div class="orb" data-k="SPOT|${esc(p.symbol)}" style="border-left-color:var(--green)"><b>${esc(p.symbol.replace("_USDT", ""))} <span class="dim" style="font-size:10px">spot</span></b><span class="v ${hCls(p.unrealized)}">${hP(p.unrealized)}$</span>
+      <small>${esc(tr("entry"))} ${fmtNum(p.entry_price)} · ${esc(tr("stop"))} ${fmtNum(p.stop)}</small></div>`).join("") : `<div class="hint">${esc(tr("h_sp_nopos"))}</div>`;
+  $("#spDec").innerHTML = (sp.decisions || []).map(d => `${esc(d.symbol.replace("_USDT", ""))} <span class="${hCls(d.score)}">${hP(d.score)}</span>`).join(" · ") + `<br><span class="dim">${esc(tr("h_sp_note"))}</span>`;
+  const tr_ = sp.trades || [];
+  $("#spTab").innerHTML = tr_.length ? tr_.map(t => `<tr data-k="SPOT|${esc(t.symbol)}"><td class="dim">${hhmm(t.status === "OPEN" ? t.opened_ms : t.closed_ms)}</td><td style="text-align:left">${esc(t.symbol.replace("_USDT", ""))}</td>
+      <td>${t.status === "OPEN" ? esc(tr("h_st_open")) : esc(tr("exit_" + t.exit_reason))}</td><td>${fmtNum(t.entry_price)}</td><td>${t.exit_price == null ? "—" : fmtNum(t.exit_price)}</td>
+      <td class="${hCls(t.realized_pnl)}">${t.realized_pnl == null ? "—" : hP(t.realized_pnl)}</td><td class="${hCls(t.r_multiple)}">${t.r_multiple == null ? "—" : hP(t.r_multiple)}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">${esc(tr("h_sp_none"))}</td></tr>`;
+}
+function renderHudScore(sc) {
+  if (!sc || !sc.criteria) { $("#hSc").innerHTML = `<div class="hint">${esc(tr("no_data"))}</div>`; return; }
+  $("#hScR").innerHTML = sc.ready ? `<span class="up">✓ ${esc(tr("sc_ready"))}</span>` : `<span style="color:var(--amber)">${sc.passed}/${sc.criteria.length}</span>`;
+  const f = (v, d) => v == null ? "—" : typeof v === "number" ? v.toFixed(d) : v;
+  $("#hSc").innerHTML = sc.criteria.map(c => {
+    let frac = c.ok ? 1 : 0, v = c.value;
+    if (typeof v === "number" && typeof c.target === "number" && c.target > 0) frac = c.key === "max_dd" ? (v <= c.target ? 1 : c.target / v) : Math.min(1, Math.max(0, v / c.target));
+    if (Array.isArray(v)) v = v.map(a => f(a, 2)).join("/"); else v = f(v, typeof v === "number" && !Number.isInteger(v) ? 2 : 0);
+    const colr = c.ok ? "var(--green)" : frac > .5 ? "var(--amber)" : "var(--red)";
+    return `<div class="crit"><span>${esc(tr("h_crit_" + c.key))}</span><div class="bar"><i style="width:${Math.max(frac * 100, 2)}%;background:${colr}"></i></div><span class="v" style="color:${colr}">${esc(v)}<span class="dim"> / ${esc(c.key === "max_dd" ? "≤" + c.target : c.target)}</span></span></div>`; }).join("")
+    + `<div class="hint" style="margin-top:6px">${esc(tr("h_score_note"))}</div>`;
+}
+function renderHudStack(dc, symbol) {
+  STKDC = dc; $("#hStkName").textContent = symbol ? symbol.replace("_USDT", "") + (dc ? " · " + tr("dec_" + dc.decision) + " " + hP(dc.score) : "") : "";
+  if (!dc) { $("#hStk").innerHTML = `<div class="hint" style="padding:10px 0">${esc(tr("h_stack_none"))}</div>`; return; }
+  const parts = dc.parts || {}, keys = ["trend","regime","momentum","flow","surge","oi","btc","relstr","macro","news","funding"];
+  $("#hStk").innerHTML = keys.map(k => { const v = (parts[k] || {}).v; if (v == null) return `<div class="stk"><span class="dim">${esc(tr("comp_" + k))}</span><div class="bar"></div><span class="dim" style="text-align:right">—</span></div>`;
+    const w = Math.min(Math.abs(v), 1) * 50; return `<div class="stk"><span>${esc(tr("comp_" + k))}</span><div class="bar"><i style="${v >= 0 ? "left:50%" : "right:50%"};width:${w}%;background:${v >= 0 ? "var(--green)" : "var(--red)"}"></i></div><span class="${hCls(v)}" style="text-align:right">${hP(v)}</span></div>`; }).join("");
+}
+async function hudBtc() {
+  try { const d = await getJSON("/api/symbol?market=FUTURES&symbol=BTC_USDT&interval=15m"); const cs = (d.candles || []).slice(-80);
+    const [x, W, H] = sizeCanvas($("#hBtcC")); x.clearRect(0, 0, W, H);
+    if (cs.length < 2) { x.fillStyle = "#6f86a6"; x.font = "12px monospace"; x.fillText(tr("no_data"), 10, 20); return; }
+    const pr = 62; let lo = Math.min(...cs.map(c => c.l)), hi = Math.max(...cs.map(c => c.h)); const pd = (hi - lo) * .06; lo -= pd; hi += pd;
+    const y = p => 4 + (hi - p) / (hi - lo) * (H - 18), cw = (W - pr) / cs.length;
+    x.font = "9px monospace"; for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4; x.strokeStyle = "rgba(22,36,58,.7)"; x.beginPath(); x.moveTo(0, y(p)); x.lineTo(W - pr, y(p)); x.stroke(); x.fillStyle = "#6f86a6"; x.fillText(fmtNum(p, 0), W - pr + 4, y(p) + 3); }
+    cs.forEach((c, i) => { const up = c.c >= c.o, cx = i * cw + cw / 2; x.strokeStyle = x.fillStyle = up ? "#22ff9a" : "#ff3d6e"; x.beginPath(); x.moveTo(cx, y(c.h)); x.lineTo(cx, y(c.l)); x.stroke();
+      x.fillRect(i * cw + 1, Math.min(y(c.o), y(c.c)), Math.max(1, cw - 2), Math.max(1, Math.abs(y(c.o) - y(c.c)))); });
+    const L = cs[cs.length - 1].c; x.setLineDash([3, 3]); x.strokeStyle = "#ffc23d"; x.beginPath(); x.moveTo(0, y(L)); x.lineTo(W - pr, y(L)); x.stroke(); x.setLineDash([]);
+    x.fillStyle = "#ffc23d"; x.fillRect(W - pr, y(L) - 7, pr, 14); x.fillStyle = "#05070d"; x.font = "bold 10px monospace"; x.fillText(fmtNum(L, 0), W - pr + 4, y(L) + 4);
+    x.fillStyle = "#6f86a6"; x.font = "9px monospace"; x.fillText(hhmm(cs[0].t), 2, H - 3); x.fillText(hhmm(cs[cs.length - 1].t), W - pr - 34, H - 3);
+    const d0 = cs[0].o; $("#hBtcR").innerHTML = `15m · 20s <span class="${hCls(L - d0)}">${hP((L - d0) / d0 * 100)}%</span>`;
+  } catch (e) {}
+}
+// --- Sinir kabugu kuresi ---
+function sphereInit() {
+  const N = 520, pts = [];
+  for (let i = 0; i < N; i++) { const y = 1 - (i + .5) / N * 2, r = Math.sqrt(1 - y * y), th = i * Math.PI * (3 - Math.sqrt(5)); pts.push([Math.cos(th) * r, y, Math.sin(th) * r]); }
+  const links = [];
+  pts.forEach((p, i) => { const dd = pts.map((q, j) => [(p[0]-q[0])**2 + (p[1]-q[1])**2 + (p[2]-q[2])**2, j]).sort((a, b) => a[0] - b[0]); for (let k = 1; k <= 3; k++) if (dd[k][1] > i) links.push([i, dd[k][1]]); });
+  for (let k = 0; k < 140; k++) { const a = Math.floor(Math.random() * N), b = Math.floor(Math.random() * N); links.push([a, b, 1]); }
+  SPH.pts = pts; SPH.links = links;
+}
+function sphereNodes(decs) {
+  const n = decs.length; if (!n) { SPH.nodes = []; return; }
+  const sorted = [...decs].sort((a, b) => (a.symbol > b.symbol ? 1 : -1));
+  SPH.nodes = sorted.map((r, i) => { const y = 1 - (i + .5) / n * 2 * .92, rr = Math.sqrt(1 - y * y), th = i * Math.PI * (3 - Math.sqrt(5)) + .3; return {r, p: [Math.cos(th) * rr * 1.02, y * 1.02, Math.sin(th) * rr * 1.02]}; });
+}
+function sphereFrame() {
+  const c = $("#sphere"); if (!c || !c.clientWidth) return requestAnimationFrame(sphereFrame);
+  if (c._w !== c.clientWidth) { c._ctx = sizeCanvas(c); c._w = c.clientWidth; }
+  const [x, W, H] = c._ctx; x.clearRect(0, 0, W, H);
+  SPH.rot += 0.0025; const a = SPH.rot, tilt = -0.28, cx = W / 2, cy = H / 2 - 6, R = Math.min(W, H) * 0.38;
+  const ca = Math.cos(a), sa = Math.sin(a), ct = Math.cos(tilt), st = Math.sin(tilt);
+  const pj = p => { let X = p[0] * ca + p[2] * sa, Z = -p[0] * sa + p[2] * ca, Y = p[1]; const Y2 = Y * ct - Z * st, Z2 = Y * st + Z * ct; const s = 2.6 / (2.6 + Z2); return [cx + X * R * s, cy - Y2 * R * s, Z2, s]; };
+  // eksen ve halkalar
+  x.strokeStyle = "rgba(34,230,255,.18)"; x.beginPath(); x.moveTo(cx, cy - R * 1.35); x.lineTo(cx, cy + R * 1.35); x.stroke();
+  x.beginPath(); x.ellipse(cx, cy, R * 1.22, R * 1.22, 0, 0, Math.PI * 2); x.stroke();
+  x.strokeStyle = "rgba(255,194,61,.35)"; x.beginPath(); x.ellipse(cx, cy + R * 0.86, R * 0.42, R * 0.09, 0, 0, Math.PI * 2); x.stroke();
+  for (let k = 0; k < 24; k++) { const an = k / 24 * Math.PI * 2, r1 = R * 1.22, r2 = R * (k % 6 === 0 ? 1.34 : 1.27); x.beginPath(); x.moveTo(cx + Math.cos(an) * r1, cy + Math.sin(an) * r1); x.lineTo(cx + Math.cos(an) * r2, cy + Math.sin(an) * r2); x.stroke(); }
+  x.fillStyle = "#6f86a6"; x.font = "10px monospace"; x.fillText(tr("h_axis_up"), cx + 4, cy - R * 1.3); x.fillText(tr("h_axis_dn"), cx + 4, cy + R * 1.36);
+  const P = SPH.pts.map(pj);
+  const colY = y => { const t = (1 - y) / 2; const r = Math.round(34 + t * 220), g = Math.round(230 - t * 60), b = Math.round(255 - t * 200); return `${r},${g},${b}`; };
+  SPH.links.forEach(([i, j, far]) => { const p = P[i], q = P[j], z = (p[2] + q[2]) / 2, al = (far ? .05 : .22) * (z < 0 ? 1 : .35); x.strokeStyle = `rgba(${colY(SPH.pts[i][1])},${al})`; x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(q[0], q[1]); x.stroke(); });
+  P.forEach((p, i) => { x.fillStyle = `rgba(${colY(SPH.pts[i][1])},${p[2] < 0 ? .85 : .3})`; x.fillRect(p[0] - .8, p[1] - .8, 1.6, 1.6); });
+  // koin dugumleri
+  const pr = [];
+  SPH.nodes.forEach(nd => { const q = pj(nd.p), d = nd.r.decision, s = Math.abs(nd.r.score || 0), front = q[2] < 0;
+    const col = d === "LONG" ? "34,255,154" : d === "SHORT" ? "255,61,110" : d === "KAPAT" ? "255,194,61" : "120,150,190";
+    const rad = (2.2 + Math.min(s, 1) * 6) * q[3]; x.fillStyle = `rgba(${col},${front ? .95 : .3})`;
+    if (front && d !== "BEKLE") { x.shadowColor = `rgb(${col})`; x.shadowBlur = 10; }
+    x.beginPath(); x.arc(q[0], q[1], rad, 0, Math.PI * 2); x.fill(); x.shadowBlur = 0;
+    if (front && (d === "LONG" || d === "SHORT" || s >= .35)) { x.fillStyle = `rgba(${col},.9)`; x.font = "10px monospace"; x.fillText(nd.r.symbol.replace("_USDT", ""), q[0] + rad + 3, q[1] + 3); }
+    pr.push({x: q[0], y: q[1], rad: Math.max(rad, 5), front, r: nd.r}); });
+  // pozisyon isaretleri: acik pozisyonlarin koinine halka
+  const open = new Set(((HUD && HUD.tape) || []).filter(t => t.status === "OPEN").map(t => t.market + "|" + t.symbol));
+  pr.forEach(o => { if (open.has(o.r.market + "|" + o.r.symbol)) { x.strokeStyle = o.front ? "#ffc23d" : "rgba(255,194,61,.3)"; x.beginPath(); x.arc(o.x, o.y, o.rad + 4, 0, Math.PI * 2); x.stroke(); } });
+  SPH.proj = pr;
+  requestAnimationFrame(sphereFrame);
+}
+function sphereHit(e) { const c = $("#sphere"), b = c.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
+  let best = null, bd = 1e9; SPH.proj.forEach(o => { const d = (o.x - mx) ** 2 + (o.y - my) ** 2; if (d < (o.rad + 4) ** 2 && (o.front ? d - 1e4 : d) < bd) { bd = o.front ? d - 1e4 : d; best = o; } }); return [best, mx, my]; }
+function sphereEvents() {
+  const c = $("#sphere"), tip = $("#sphTip");
+  c.addEventListener("mousemove", e => { const [o, mx, my] = sphereHit(e); if (!o) { tip.style.display = "none"; c.style.cursor = "crosshair"; return; }
+    c.style.cursor = "pointer"; tip.style.display = "block"; tip.style.left = (mx + 14) + "px"; tip.style.top = (my - 10) + "px";
+    tip.innerHTML = `<b>${esc(o.r.symbol.replace("_USDT", ""))}</b> ${o.r.market === "FUTURES" ? "perp" : "spot"} · <span class="${hCls(o.r.score)}">${esc(tr("dec_" + o.r.decision))} ${hP(o.r.score)}</span> · ${esc(tr("confidence"))} ${Math.round((o.r.confidence || 0) * 100)}%<br><span class="dim">${esc(tr("h_click_select"))}</span>`; });
+  c.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  c.addEventListener("click", e => { const [o] = sphereHit(e); if (o) { SEL = o.r.market + "|" + o.r.symbol; renderWatch(); refreshSymbol(); } });
+}
+setInterval(() => { const n = new Date(); $("#hUtc").textContent = n.toISOString().substr(11, 8) + " UTC"; }, 1000);
+sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hudBtc, 800); setInterval(hudBtc, 20000);
+
+(async () => {
+  try { await loadUI(store.get("jorvis_lang")); } catch (e) { $("#lost").style.display = "block"; }
+  await refresh(); await refreshNews(); await refreshSymbol(); await loadSettings();
+  if (store.get("jorvis_rem_open") !== "0") $("#rem").classList.add("open");
+  await loadRem(); setInterval(() => loadRem(false), 60000);
+  setInterval(refresh, 3000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
+})();
 </script>
 </body>
 </html>
