@@ -844,7 +844,7 @@ async function refresh() {
   try {
     const d = await getJSON("/api/overview");
     $("#lost").style.display = "none";
-    engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderManip(d.manip); renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
+    engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderLowThr((d.engines.decision || {}).low_threshold_shadow); renderManip(d.manip); renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
     drawEquity(d.equity, ((d.backtest || {}).equity_curve) || null); TRADES = d.trades || []; renderRisk(d.engines.risk); renderBacktest(d.backtest);
     renderIdeas(d.top_ideas || []); renderSignals(d.signals);
     REG = d.regimes || {}; CTX = d.tech_context; renderSession(CTX); renderMStruct(d.market_struct);
@@ -964,6 +964,13 @@ function renderManip(x) {
     : `<div class="rsn dim">${esc(tr("no_data"))}</div>`;
   h += `<div class="dim" style="font-size:10px;margin-top:6px">${esc(tr("mw_note"))}</div>`;
   el.innerHTML = h;
+}
+function renderLowThr(x) {
+  const el = $("#perf"); if (!el || !x) return;
+  const f = (v, d) => v == null ? "—" : Number(v).toFixed(d), a = x.all || {}, ek = (x.bands || {}).ek || {}, up = (x.bands || {}).ana_esik_ustu || {};
+  const line = (k, m) => `${esc(tr(k))}: ${m.n || 0} · ${m.n ? Math.round(m.win * 100) + "%" : "—"} · <span class="${(m.avg_r || 0) >= 0 ? "up" : "dn"}">${f(m.avg_r, 2)}R</span>`;
+  el.insertAdjacentHTML("beforeend", `<div class="dim" style="margin-top:8px;font-size:10px">${esc(tr("lt_title", {o: x.open || 0, d: x.since_ms ? new Date(x.since_ms).toLocaleDateString(LANG) : "—"}))}</div>` +
+    `<div class="rsn">${line("lt_all", a)}</div><div class="rsn">${line("lt_extra", ek)}</div><div class="rsn">${line("lt_main", up)}</div>`);
 }
 function renderPerf(p) {
   const el = $("#perf"); if (!el) return;
