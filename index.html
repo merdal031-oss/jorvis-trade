@@ -645,6 +645,9 @@ function renderLearning(ls) {
     h += `<div class="dim" style="margin-top:6px">${esc(tr("cal_title"))}</div>`;
     h += `<div class="rsn">${esc(tr("cal_score"))}: n ${sc2.n || 0} · ${esc(tr("cal_rank"))} ${f(sc2.spearman, 2)} · LONG ${f((bd.LONG || {}).cross_spearman, 2)} / SHORT ${f((bd.SHORT || {}).cross_spearman, 2)} · BSS ${f((sc2.brier || {}).bss, 3)} — <b>${esc(tr("cal_v_" + sc2.verdict))}</b></div>`;
     h += `<div class="rsn">${esc(tr("cal_v2"))}: n ${v2c.n || 0} · ${esc(tr("cal_rank"))} ${f(v2c.spearman, 2)} · BSS ${f((v2c.brier || {}).bss, 3)} — <b>${esc(tr("cal_v_" + v2c.verdict))}</b></div>`;
+    const sz = (cb.score_sizing || {}).signals;
+    if (sz) { const bl = ["0,50-0,60", "0,60-0,70", "0,70+"].map(k => { const m = sz[k] || {}; return `${k}: ${m.n || 0} · <span class="${(m.avg_r || 0) >= 0 ? "up" : "dn"}">${f(m.avg_r, 2)}R</span>`; }).join(" · ");
+      const cp = sz._compare || {}; h += `<div class="rsn">${esc(tr("sz_title"))}: ${bl} — ${esc(tr("sz_cmp", {a: f((cp.sabit_3 || {}).ret_pct, 1), b: f((cp.puana_gore || {}).ret_pct, 1)}))}</div>`; }
     const ee = cb.early_exit;
     if (ee && ee.n) h += `<div class="rsn">${esc(tr("ee_line", {n: ee.n, a: f(ee.actual_avg_r, 2), b: f(ee.hold_avg_r, 2), hb: ee.hold_better}))} — <b>${esc(tr("ee_" + ee.verdict))}</b></div>`;
     const ex = cb.experiments;
