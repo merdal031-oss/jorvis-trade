@@ -648,6 +648,11 @@ function renderLearning(ls) {
     const sz = (cb.score_sizing || {}).signals;
     if (sz) { const bl = ["0,50-0,60", "0,60-0,70", "0,70+"].map(k => { const m = sz[k] || {}; return `${k}: ${m.n || 0} · <span class="${(m.avg_r || 0) >= 0 ? "up" : "dn"}">${f(m.avg_r, 2)}R</span>`; }).join(" · ");
       const cp = sz._compare || {}; h += `<div class="rsn">${esc(tr("sz_title"))}: ${bl} — ${esc(tr("sz_cmp", {a: f((cp.sabit_3 || {}).ret_pct, 1), b: f((cp.puana_gore || {}).ret_pct, 1)}))}</div>`; }
+    const kl = cb.kontrol_listesi;
+    if (kl) { const row = (k, src) => { const m = (src || {})[k] || {}; return `${esc(tr("kl_" + k))}: ${tr("kl_pass")} ${m.gecen_n || 0} · <span class="${(m.gecen_r || 0) >= 0 ? "up" : "dn"}">${f(m.gecen_r, 2)}R</span> / ${tr("kl_fail")} ${m.kalan_n || 0} · <span class="${(m.kalan_r || 0) >= 0 ? "up" : "dn"}">${f(m.kalan_r, 2)}R</span>`; };
+      h += `<div class="dim" style="margin-top:6px">${esc(tr("kl_title", {a: (kl.n || {}).ana || 0, b: (kl.n || {}).esik_050 || 0, c: kl.n_tarama || 0}))}</div>`;
+      for (const [lab, src] of [["kl_main", kl.ana_sistem], ["kl_low", kl.esik_050_golge], ["kl_scan", kl.tarama_puan_050]])
+        h += `<div class="rsn"><b>${esc(tr(lab))}</b> — ${["kontrol3", "direnc_uzak", "rsi_asiri_degil", "stop_likidite_disi", "ema_konumu"].map(k => row(k, src)).join(" · ")}</div>`; }
     const ee = cb.early_exit;
     if (ee && ee.n) h += `<div class="rsn">${esc(tr("ee_line", {n: ee.n, a: f(ee.actual_avg_r, 2), b: f(ee.hold_avg_r, 2), hb: ee.hold_better}))} — <b>${esc(tr("ee_" + ee.verdict))}</b></div>`;
     const ex = cb.experiments;
