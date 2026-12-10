@@ -445,6 +445,7 @@ canvas{display:block;width:100%}
       <div class="scroll" style="max-height:220px"><table><tbody id="sigs"></tbody></table></div></div></section>
     <section class="panel"><div class="ph"><b data-t="v2_title"></b><span id="v2Badge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="v2"></div></section>
     <section class="panel"><div class="ph"><b data-t="learning"></b><span id="learnModels" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="learn"></div></section>
+    <section class="panel"><div class="ph"><b data-t="lab_title"></b><span id="labBn" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="lab"></div></section>
     <section class="panel"><div class="ph"><b data-t="scorecard"></b><span id="scBadge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="sc"></div></section>
     <section class="panel"><div class="ph"><b data-t="pf_title"></b></div><div class="pb" id="perf"></div></section>
     <section class="panel"><div class="ph"><b data-t="mw_title"></b></div><div class="pb" id="manip"></div></section>
@@ -852,7 +853,7 @@ async function refresh() {
   try {
     const d = await getJSON("/api/overview");
     $("#lost").style.display = "none";
-    engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderLowThr((d.engines.decision || {}).low_threshold_shadow); renderManip(d.manip); renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
+    engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderLowThr((d.engines.decision || {}).low_threshold_shadow); renderManip(d.manip); try { renderLab(d.lab); } catch (e) { console.error(e); } renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
     drawEquity(d.equity, ((d.backtest || {}).equity_curve) || null); TRADES = d.trades || []; renderRisk(d.engines.risk); renderBacktest(d.backtest);
     renderIdeas(d.top_ideas || []); renderSignals(d.signals);
     REG = d.regimes || {}; CTX = d.tech_context; renderSession(CTX); renderMStruct(d.market_struct);
@@ -1156,6 +1157,23 @@ function renderDays(ds) {
     <td style="text-align:left;width:90px"><span class="bar" style="width:${Math.abs(r.net) / mx * 80}px;background:${r.net >= 0 ? "var(--green)" : "var(--red)"}"></span></td>
     <td class="${hCls(r.realized)}">${hP(r.realized)}</td><td class="${hCls(r.open_change)}">${hP(r.open_change)}</td><td>${r.closed} <span class="dim">(${r.wins}✓)</span></td><td>${r.end_equity == null ? "—" : fmtNum(r.end_equity, 0)}</td></tr>`).join("")
     : `<tr><td colspan="7" class="empty">${esc(tr("no_data"))}</td></tr>`;
+}
+function renderLab(lb) {
+  lb = lb || {}; const hg = lb.haber || {}, k = hg.kurallar || {}, bn = lb.binance, rows = lb.rows || [];
+  const pc = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}%</span>`;
+  $("#labBn").innerHTML = bn ? `<span style="color:${bn.durum === "CALISIYOR" ? "var(--green)" : "var(--amber)"}">● ${esc(tr("lab_bn"))} ${bn.coin || 0}</span>` : "";
+  let h = "";
+  const ks = Object.keys(k).sort();
+  if (ks.length) h += `<table><tbody>` + ks.map(key => { const [r, v] = key.split("/"), m = k[key];
+    return `<tr><td style="text-align:left">${esc(tr("lab_rule_" + r))} <span class="dim">${esc(v)}</span></td><td>${m.n} ${esc(tr("lab_n"))}</td><td>${pc(m.ort_pct)}</td><td>${Math.round((m.kazanan || 0) * 100)}% ${esc(tr("lab_win"))}</td><td class="${(m.top_usd_1000 || 0) >= 0 ? "up" : "dn"}">${hP(m.top_usd_1000)}$</td></tr>`; }).join("") + `</tbody></table>`;
+  else h += `<div class="empty">${esc(tr("lab_none"))}</div>`;
+  const ai = hg.yz || {}; h += `<div class="rsn">${esc(tr("lab_ai"))}: ${ai.soru_24s || 0} ${esc(tr("lab_q"))} · ${ai.cevap || 0} ${esc(tr("lab_a"))}${ai.ort_ms ? " · " + (ai.ort_ms / 1000).toFixed(1) + " sn" : ""} · ${esc(tr("lab_open"))} ${hg.acik || 0}</div>`;
+  const lat = hg.gecikme || {}; const lk = Object.keys(lat);
+  if (lk.length) h += `<div class="dim" style="margin-top:6px">${esc(tr("lab_lat"))}</div>` + lk.map(r => { const g = lat[r]; const f = x => x == null ? "—" : x; return `<div class="rsn">${esc(tr("lab_rule_" + r))}: ${f(g.olay_gorme_sn)} / ${f(g.gorme_sinyal_sn)} / ${f(g.sinyal_giris_sn)}</div>`; }).join("");
+  if (rows.length) h += `<div class="scroll" style="max-height:200px;margin-top:6px"><table><tbody>` + rows.map(r => `<tr title="${esc(r.title || "")}"><td>${hhmm(r.created_ms)}</td><td style="text-align:left">${esc(tr("lab_rule_" + r.rule))} <span class="dim">${esc(r.variant)}</span></td><td>${esc((r.symbol || "").replace("_USDT", ""))}</td><td class="${r.direction === "LONG" ? "up" : "dn"}">${esc(tr("dec_" + r.direction))}</td><td>${r.status === "CLOSED" ? pc(r.pnl_pct) + ` <span class="dim">${esc(r.exit_reason || "")}</span>` : `<span class="dim">${esc(tr("lab_open"))}</span>`}</td></tr>`).join("") + `</tbody></table></div>`;
+  const pe = (lb.kar_koruma || {}).kurallar || {}; const pk = Object.keys(pe);
+  if (pk.length) h += `<div class="dim" style="margin-top:6px">${esc(tr("lab_pe"))}</div><div class="rsn">` + pk.map(n => { const m = (pe[n] || {}).hepsi || {}; return `${esc(n)} ${m.n || 0} · <span class="${(m.ort_r || 0) >= 0 ? "up" : "dn"}">${m.ort_r == null ? "—" : m.ort_r + "R"}</span>`; }).join(" · ") + `</div>`;
+  $("#lab").innerHTML = h;
 }
 function renderMirror(mr) {
   mr = mr || {}; const st = mr.state || {}, rows = mr.rows || [];
