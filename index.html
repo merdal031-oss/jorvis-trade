@@ -849,9 +849,22 @@ function renderExVol(x) {
   $("#exvol").innerHTML = rows.map(r => `<span style="white-space:nowrap;margin-right:10px${r.ex === "gate" ? ";color:var(--cyan)" : ""}">` +
     `${esc(EXN[r.ex] || r.ex)} <b>${fmtBig(r.vol)}</b> <span style="color:var(--dim)">${Math.round(100 * (r.vol || 0) / mx)}%</span></span>`).join("");
 }
+// 13 Aralik: panel tek bir yavas/basarisiz istekte "sunucuya ulasilamiyor" gosteriyordu. Simdi: istekler ust uste
+// binmez, 12 sn'de cevap gelmezse istek birakilir, uyari ancak ust uste 3 basarisizlikta (~10 sn) gorunur.
+let REFRESH_BUSY = false, REFRESH_FAILS = 0;
+async function getJSONt(u, ms) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(u, {cache: "no-store", signal: ac.signal}); if (!r.ok) throw new Error(r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
 async function refresh() {
+  if (REFRESH_BUSY) return;
+  REFRESH_BUSY = true;
+  let d;
+  try { d = await getJSONt("/api/overview", 12000); REFRESH_FAILS = 0; }
+  catch (e) { REFRESH_FAILS++; if (REFRESH_FAILS >= 3) $("#lost").style.display = "block"; REFRESH_BUSY = false; return; }
+  REFRESH_BUSY = false;
   try {
-    const d = await getJSON("/api/overview");
     $("#lost").style.display = "none";
     engPill("#eng-market", d.engines.market_data); engPill("#eng-news", d.engines.news); engPill("#eng-tech", d.engines.technical); engPill("#eng-dec", d.engines.decision); engPill("#eng-risk", d.engines.risk); engPill("#eng-exec", d.engines.execution); engPill("#eng-learn", d.engines.learning); engPill("#eng-orc", d.engines.orchestrator); renderDaily(d.daily, d.engines.orchestrator); renderAlerts(d.engines.orchestrator); renderScore(d.scorecard); renderPerf(d.performance); renderLowThr((d.engines.decision || {}).low_threshold_shadow); renderManip(d.manip); try { renderLab(d.lab); } catch (e) { console.error(e); } renderSectors(d.sectors); renderV2(d.model_v2, d.engines.decision); RESEARCH = d.research; renderLearning(d.engines.learning);
     drawEquity(d.equity, ((d.backtest || {}).equity_curve) || null); TRADES = d.trades || []; renderRisk(d.engines.risk); renderBacktest(d.backtest);
@@ -862,7 +875,7 @@ async function refresh() {
     renderWatch(); renderMacro(); renderShock(d.shock_z, d.shock_active); renderCmp(d.comparisons || []);
     renderQuality(d.quality || []); renderImpact(d.impacts || []);
     try { hudRender(d); } catch (e) { console.error(e); }
-  } catch (e) { $("#lost").style.display = "block"; }
+  } catch (e) { console.error("panel cizim hatasi", e); }   // veri geldi: sunucu calisiyor, uyari gosterme
 }
 const SET_ORDER = ["sizing_mode", "risk_per_trade_pct", "fixed_margin_usdt", "balance_pct_per_trade", "max_open_positions",
   "max_leverage", "daily_max_loss_pct", "max_total_risk_pct", "max_same_direction", "allow_futures", "allow_spot"];
