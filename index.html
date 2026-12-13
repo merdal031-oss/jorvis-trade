@@ -445,6 +445,7 @@ canvas{display:block;width:100%}
       <div class="scroll" style="max-height:220px"><table><tbody id="sigs"></tbody></table></div></div></section>
     <section class="panel"><div class="ph"><b data-t="v2_title"></b><span id="v2Badge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="v2"></div></section>
     <section class="panel"><div class="ph"><b data-t="learning"></b><span id="learnModels" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="learn"></div></section>
+    <section class="panel" style="grid-column:1/-1"><div class="ph"><b>Strateji Şampiyonası</b><span class="dim" style="margin-left:8px;font-size:10px">sanal · gerçek emir yok · seçim 14–16 Ara, sınav 17–18 Ara</span><span id="champSt" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="champ"><div class="empty">yükleniyor…</div></div></section>
     <section class="panel"><div class="ph"><b data-t="lab_title"></b><span id="labBn" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="lab"></div></section>
     <section class="panel"><div class="ph"><b data-t="scorecard"></b><span id="scBadge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="sc"></div></section>
     <section class="panel"><div class="ph"><b data-t="pf_title"></b></div><div class="pb" id="perf"></div></section>
@@ -1396,6 +1397,19 @@ function sphereEvents() {
   c.addEventListener("click", e => { const [o] = sphereHit(e); if (o) { SEL = o.r.market + "|" + o.r.symbol; renderWatch(); refreshSymbol(); } });
 }
 setInterval(() => { const n = new Date(); $("#hUtc").textContent = n.toISOString().substr(11, 8) + " UTC"; }, 1000);
+async function refreshChamp() {
+  let d; try { d = await getJSONt("/api/championship", 15000); } catch (e) { return; }
+  d = d || {}; const t = ((d.sampiyona || {}).tablo) || [], st = d.durum || {}, oz = st.ozet || {};
+  $("#champSt").innerHTML = `<span class="dim">görüntü ${st.goruntu || 0} · açık ${oz.acik ?? "—"} · kapanan ${oz.kapanan ?? "—"}${st.hata ? ' · <span class="dn">hata</span>' : ""}</span>`;
+  if (!t.length) { $("#champ").innerHTML = `<div class="empty">Henüz kapanan sanal işlem yok (G4/G5 için ~3 saat ısınma).</div>`; return; }
+  const n = v => v == null ? "—" : v, pc = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "dn"}">${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}%</span>`;
+  const rows = t.slice().sort((a, b) => ((b.tum || {}).net_pct || 0) - ((a.tum || {}).net_pct || 0));
+  let h = `<div class="scroll" style="max-height:360px"><table><thead><tr><th style="text-align:left">Strateji</th><th>Çıkış</th><th>İşlem</th><th>Kazanma</th><th>Net</th><th>Maks düşüş</th><th>Ort R</th><th>PF</th><th>Sınav (n / net / PF)</th><th></th></tr></thead><tbody>`;
+  h += rows.map(r => { const a = r.tum || {}, s = r.sinav || {};
+    return `<tr${r.strat === "G0" ? ' class="dim"' : ""}><td style="text-align:left">${esc(r.strat)} <span class="dim">${esc(r.ad || "")}</span></td><td>${esc(r.cikis)}</td><td>${n(a.n)}</td><td>${a.kazanma == null ? "—" : Math.round(a.kazanma * 100) + "%"}</td><td>${pc(a.net_pct)}</td><td>${a.maks_dusus_pct == null ? "—" : "-" + Number(a.maks_dusus_pct).toFixed(1) + "%"}</td><td>${n(a.ort_R)}</td><td>${n(a.kar_faktoru)}</td><td>${n(s.n)} / ${pc(s.net_pct)} / ${n(s.kar_faktoru)}</td><td>${r.canliya_aday ? '<b class="up">ADAY</b>' : ""}</td></tr>`; }).join("");
+  h += `</tbody></table></div><div class="rsn">Aday şartı: sınav döneminde ≥30 işlem, PF ≥ 1,2, net > 0 ve aynı çıkışla G0 Rastgele'yi geçmesi. Canlıya otomatik geçiş yok.</div>`;
+  $("#champ").innerHTML = h;
+}
 sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hudBtc, 800); setInterval(hudBtc, 20000);
 
 (async () => {
@@ -1404,6 +1418,7 @@ sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hud
   if (store.get("jorvis_rem_open") !== "0") $("#rem").classList.add("open");
   await loadRem(); setInterval(() => loadRem(false), 60000);
   setInterval(refresh, 3000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
+  refreshChamp(); setInterval(refreshChamp, 60000);
 })();
 </script>
 </body>
