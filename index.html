@@ -445,6 +445,7 @@ canvas{display:block;width:100%}
       <div class="scroll" style="max-height:220px"><table><tbody id="sigs"></tbody></table></div></div></section>
     <section class="panel"><div class="ph"><b data-t="v2_title"></b><span id="v2Badge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="v2"></div></section>
     <section class="panel"><div class="ph"><b data-t="learning"></b><span id="learnModels" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="learn"></div></section>
+    <section class="panel" style="grid-column:1/-1;border-color:var(--cyan)"><div class="ph"><b style="color:var(--cyan)">Avcı</b><span class="dim" style="margin-left:8px;font-size:10px">ayrı sanal hesap · listeleme, birikim ve ateşleme sinyalleri</span><span id="avciSt" style="margin-left:8px;font-size:10px"></span><a href="/avci" target="_blank" style="margin-left:auto;font-size:11px;color:var(--cyan);text-decoration:none">ayrıntılar →</a></div><div class="pb" id="avciBox"><div class="empty">yükleniyor…</div></div></section>
     <section class="panel" style="grid-column:1/-1;border-color:var(--violet)"><div class="ph"><b style="color:var(--violet)">Öğrenen Çekirdek</b><span class="dim" style="margin-left:8px;font-size:10px">sistemin kendi kendine öğrendikleri ve yaptığı değişiklikler</span><a href="/ogrenen" target="_blank" style="margin-left:auto;font-size:11px;color:var(--cyan);text-decoration:none">ayrıntılar →</a></div><div class="pb" id="ogr"><div class="empty">yükleniyor…</div></div></section>
     <section class="panel" style="grid-column:1/-1"><div class="ph"><b>Strateji Şampiyonası</b><span class="dim" style="margin-left:8px;font-size:10px">sanal · gerçek emir yok · seçim 14–16 Ara, sınav 17–18 Ara</span><span style="margin-left:8px;font-size:10px;color:var(--amber)">⚠ G7 satırları eski (bayat) fiyatla hesaplandı, gerçek değil — gerçek ölçüm: Öğrenen Çekirdek</span><span id="champSt" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="champ"><div class="empty">yükleniyor…</div></div></section>
     <section class="panel"><div class="ph"><b data-t="lab_title"></b><span id="labBn" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="lab"></div></section>
@@ -1421,6 +1422,7 @@ sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hud
   setInterval(refresh, 3000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
   refreshChamp(); setInterval(refreshChamp, 60000);
   refreshOgr(); setInterval(refreshOgr, 30000);
+  refreshAvci(); setInterval(refreshAvci, 10000);
 })();
 
 // 20 Aralik: Ogrenen cekirdek ozeti
@@ -1441,6 +1443,34 @@ async function refreshOgr() {
     const g7 = g.olay_sayisi ? `<div>${g.olay_sayisi} sinyal · hiç gecikmesiz giriş, 15 dk sonra: <b style="color:${(r0["getiri_15d_%"]||0) > 0 ? "var(--green)" : "var(--red)"}">${r0["getiri_15d_%"]}%</b></div><div>Sonuç: <b style="color:${g.olay_sayisi < 30 ? "var(--amber)" : best > 0.1 ? "var(--green)" : "var(--red)"}">${g.olay_sayisi < 30 ? "örnek az, bekleniyor" : best > 0.1 ? "avantaj var gibi" : "avantaj yok"}</b></div><div class="dim">Gate fiyat yaşı ${g.sinyal_aninda_gate_bayatligi_ms_medyan} ms</div>` : "veri yok";
     const lg = (d.log || []).slice(0, 3).map(x => `<div><span class="dim">${E(x.ts)}</span> ${E(NM[x.kaynak] || x.kaynak)}: ${E(x.eski)} → <b style="color:${col(x.yeni)}">${E(TX[x.yeni] || x.yeni)}</b></div>`).join("") || "kayıt yok";
     el.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">${box("Devre kesici", dv)}${box("Aday stratejiler (gölge)", ad)}${box("G7 milisaniye testi", g7)}${box("Son değişiklikler", lg)}</div>`;
+  } catch (e) { el.innerHTML = '<div class="empty">bağlanamadı</div>'; }
+}
+
+// 20 Aralik: Avci ozeti (ana panel)
+async function refreshAvci() {
+  const el = document.getElementById("avciBox"); if (!el) return;
+  try {
+    const h = await (await fetch("/api/hunter", {cache:"no-store"})).json();
+    const o = h.ozet || {}, E = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    const c = v => v > 0 ? "var(--green)" : v < 0 ? "var(--red)" : "var(--text)";
+    const f = (v, d=2) => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(d);
+    const kz = (o.bakiye ?? 0) - (o.baslangic ?? 0), kzp = o.baslangic ? kz / o.baslangic * 100 : 0;
+    const ok = o.durum === "RUNNING" && (o.yas_ms ?? 1e9) < 120000;
+    document.getElementById("avciSt").innerHTML = `<b style="color:${ok ? "var(--green)" : "var(--red)"}">${ok ? "ÇALIŞIYOR" : "DURDU / CEVAP YOK"}</b>`;
+    const tile = (k, v, col) => `<div style="flex:1;min-width:120px;border:1px solid var(--line);border-radius:4px;padding:6px 10px"><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.1em">${k}</div><div style="font-size:16px;font-weight:600;color:${col || "var(--text)"}">${v}</div></div>`;
+    const open = (h.open_live || []);
+    const openHtml = open.length ? open.map(p => `<div>${E(p.symbol)} ${E(p.direction)} · K/Z <b style="color:${c(p.upnl)}">${f(p.upnl)} $</b> (${f(p.pct)}%)</div>`).join("") : '<div class="dim">açık işlem yok</div>';
+    const last = (h.positions || []).filter(p => p.status === "CLOSED").slice(0, 5).map(p =>
+      `<div><span class="dim">${new Date(p.closed_ms).toLocaleString("tr-TR", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"})}</span> ${E(p.symbol)} ${E(p.direction)} <b style="color:${c(p.realized_pnl)}">${f(p.realized_pnl)} $</b></div>`).join("") || '<div class="dim">yok</div>';
+    el.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;margin-bottom:8px">
+      ${tile("Bakiye", (o.bakiye ?? 0).toFixed(2) + " $")}
+      ${tile("Başlangıçtan beri", `${f(kz)} $ (${f(kzp)}%)`, c(kz))}
+      ${tile("Kapanan işlem", `${o.kapanan ?? 0} (${o.kazanan ?? 0} kazanan)`)}
+      ${tile("Açık işlem", o.acik ?? 0)}
+      ${tile("İzlenen coin", o.izlenen ?? "—")}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">
+      <div style="flex:1;min-width:230px;border:1px solid var(--line);border-radius:4px;padding:8px 10px"><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px">Açık işlemler (anlık)</div>${openHtml}</div>
+      <div style="flex:1;min-width:230px;border:1px solid var(--line);border-radius:4px;padding:8px 10px"><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px">Son kapanan işlemler</div>${last}</div></div>`;
   } catch (e) { el.innerHTML = '<div class="empty">bağlanamadı</div>'; }
 }
 </script>
