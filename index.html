@@ -445,7 +445,8 @@ canvas{display:block;width:100%}
       <div class="scroll" style="max-height:220px"><table><tbody id="sigs"></tbody></table></div></div></section>
     <section class="panel"><div class="ph"><b data-t="v2_title"></b><span id="v2Badge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="v2"></div></section>
     <section class="panel"><div class="ph"><b data-t="learning"></b><span id="learnModels" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="learn"></div></section>
-    <section class="panel" style="grid-column:1/-1"><div class="ph"><b>Strateji Şampiyonası</b><span class="dim" style="margin-left:8px;font-size:10px">sanal · gerçek emir yok · seçim 14–16 Ara, sınav 17–18 Ara</span><span id="champSt" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="champ"><div class="empty">yükleniyor…</div></div></section>
+    <section class="panel" style="grid-column:1/-1;border-color:var(--violet)"><div class="ph"><b style="color:var(--violet)">Öğrenen Çekirdek</b><span class="dim" style="margin-left:8px;font-size:10px">sistemin kendi kendine öğrendikleri ve yaptığı değişiklikler</span><a href="/ogrenen" target="_blank" style="margin-left:auto;font-size:11px;color:var(--cyan);text-decoration:none">ayrıntılar →</a></div><div class="pb" id="ogr"><div class="empty">yükleniyor…</div></div></section>
+    <section class="panel" style="grid-column:1/-1"><div class="ph"><b>Strateji Şampiyonası</b><span class="dim" style="margin-left:8px;font-size:10px">sanal · gerçek emir yok · seçim 14–16 Ara, sınav 17–18 Ara</span><span style="margin-left:8px;font-size:10px;color:var(--amber)">⚠ G7 satırları eski (bayat) fiyatla hesaplandı, gerçek değil — gerçek ölçüm: Öğrenen Çekirdek</span><span id="champSt" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="champ"><div class="empty">yükleniyor…</div></div></section>
     <section class="panel"><div class="ph"><b data-t="lab_title"></b><span id="labBn" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="lab"></div></section>
     <section class="panel"><div class="ph"><b data-t="scorecard"></b><span id="scBadge" style="margin-left:auto;font-size:10px"></span></div><div class="pb" id="sc"></div></section>
     <section class="panel"><div class="ph"><b data-t="pf_title"></b></div><div class="pb" id="perf"></div></section>
@@ -1419,7 +1420,29 @@ sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hud
   await loadRem(); setInterval(() => loadRem(false), 60000);
   setInterval(refresh, 3000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
   refreshChamp(); setInterval(refreshChamp, 60000);
+  refreshOgr(); setInterval(refreshOgr, 30000);
 })();
+
+// 20 Aralik: Ogrenen cekirdek ozeti
+async function refreshOgr() {
+  const el = document.getElementById("ogr"); if (!el) return;
+  try {
+    const d = await (await fetch("/api/ogrenen", {cache:"no-store"})).json();
+    const E = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    const NM = {"rules-v1":"Haberli giriş","momentum":"Momentum","onculuk":"Habersiz giriş (G7)","fonlama_degisimi":"Fonlama sepeti","pompa_sonrasi_short":"Pompa sonrası short"};
+    const col = v => v === "ACIK" || v === "sinavi_gecti" ? "var(--green)" : v === "KAPALI" ? "var(--red)" : "var(--amber)";
+    const TX = {ACIK:"AÇIK",KAPALI:"KAPALI",DENEME:"DENEMEDE",sinavi_gecti:"sınavı geçti",zayif_izleniyor:"zayıf, izleniyor"};
+    const box = (t, body) => `<div style="flex:1;min-width:230px;border:1px solid var(--line);border-radius:4px;padding:8px 10px"><div class="dim" style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;margin-bottom:6px">${t}</div>${body}</div>`;
+    const dv = Object.entries(d.devre || {}).map(([k, v]) => `<div>${E(NM[k] || k)}: <b style="color:${col(v.durum)}">${TX[v.durum] || E(v.durum)}</b></div>`).join("") || "veri yok";
+    const ad = Object.entries((d.adaylar || {}).adaylar || {}).map(([k, v]) => { const g = v.gecmis || {}, c = v.canli || {};
+      return `<div>${E(NM[k] || k)}: <b style="color:${col(v.durum)}">${TX[v.durum] || E(v.durum)}</b><br><span class="dim">geçmiş: aylık ${g.aylik_esdeger != null ? (g.aylik_esdeger*100).toFixed(2) + "%" : "—"} · canlı: ${c.gun ? c.gun + " gün, " + (c.toplam*100).toFixed(2) + "%" : "yarın başlıyor"}</span></div>`; }).join("") || "veri yok";
+    const g = d.g7 || {}, rows = g.gecikmeye_gore || {}, r0 = rows["0s"] || {};
+    const best = Math.max(...Object.values(rows).map(v => v["getiri_15d_%"] ?? -99));
+    const g7 = g.olay_sayisi ? `<div>${g.olay_sayisi} sinyal · hiç gecikmesiz giriş, 15 dk sonra: <b style="color:${(r0["getiri_15d_%"]||0) > 0 ? "var(--green)" : "var(--red)"}">${r0["getiri_15d_%"]}%</b></div><div>Sonuç: <b style="color:${g.olay_sayisi < 30 ? "var(--amber)" : best > 0.1 ? "var(--green)" : "var(--red)"}">${g.olay_sayisi < 30 ? "örnek az, bekleniyor" : best > 0.1 ? "avantaj var gibi" : "avantaj yok"}</b></div><div class="dim">Gate fiyat yaşı ${g.sinyal_aninda_gate_bayatligi_ms_medyan} ms</div>` : "veri yok";
+    const lg = (d.log || []).slice(0, 3).map(x => `<div><span class="dim">${E(x.ts)}</span> ${E(NM[x.kaynak] || x.kaynak)}: ${E(x.eski)} → <b style="color:${col(x.yeni)}">${E(TX[x.yeni] || x.yeni)}</b></div>`).join("") || "kayıt yok";
+    el.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">${box("Devre kesici", dv)}${box("Aday stratejiler (gölge)", ad)}${box("G7 milisaniye testi", g7)}${box("Son değişiklikler", lg)}</div>`;
+  } catch (e) { el.innerHTML = '<div class="empty">bağlanamadı</div>'; }
+}
 </script>
 </body>
 </html>
