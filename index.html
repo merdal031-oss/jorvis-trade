@@ -1443,8 +1443,13 @@ async function refreshOgr() {
     const g7 = g.olay_sayisi ? `<div>${g.olay_sayisi} sinyal · hiç gecikmesiz giriş, 15 dk sonra: <b style="color:${(r0["getiri_15d_%"]||0) > 0 ? "var(--green)" : "var(--red)"}">${r0["getiri_15d_%"]}%</b></div><div>Sonuç: <b style="color:${g.olay_sayisi < 30 ? "var(--amber)" : best > 0.1 ? "var(--green)" : "var(--red)"}">${g.olay_sayisi < 30 ? "örnek az, bekleniyor" : best > 0.1 ? "avantaj var gibi" : "avantaj yok"}</b></div><div class="dim">Gate fiyat yaşı ${g.sinyal_aninda_gate_bayatligi_ms_medyan} ms</div>` : "veri yok";
     const fl = (d.fitil || {}).yonler ? (() => { const L = d.fitil.yonler.LONG || {}; const v = L["15dk_%"];
       return `<div>${L.olay ?? 0} iğne yakalandı · ${L.biten ?? 0} bitti</div><div>İşlem başı 15 dk: <b style="color:${v > 0 ? "var(--green)" : v < 0 ? "var(--red)" : "var(--text)"}">${v ?? "—"}%</b> <span class="dim">(geçmiş +${d.fitil["gecmis_sinav_ort_%"]}%)</span></div><div class="dim">${(L.biten || 0) < 30 ? "ölçülüyor, karar için 30 işlem" : "yeterli örnek var"}</div>`; })() : "yeni başladı";
+    const AD = {strateji_fitil:"Fitil", strateji_likidasyon:"Tasfiye dönüşü", strateji_ny:"NY açılışı", strateji_pairs:"Çiftler (pairs)", haber:"Haberli giriş"};
+    const sm = d.strateji || {}, pk = (d.puan || {}).kaynaklar || {}, sg = sm.sinyal || {};
+    const st = sm.guncelleme ? (["fitil","likidasyon","ny","pairs"].map(k => { const p = pk["strateji_" + k] || {};
+        return `<div>${AD["strateji_" + k]}: <b>${sg[k] || 0}</b> sinyal${p.n ? ` · ${p.n} işlem, ort <b style="color:${(p.ort_r||0) > 0 ? "var(--green)" : "var(--red)"}">${p.ort_r}R</b>, güven ${p.guven}` : ""}</div>`; }).join("")
+      + `<div class="dim">Akış: ${E(sm.akis)} · ${sm.coin} coin · kara liste: ${((d.kara || {}).liste || []).length}</div>`) : "başlıyor";
     const lg = (d.log || []).slice(0, 3).map(x => `<div><span class="dim">${E(x.ts)}</span> ${E(NM[x.kaynak] || x.kaynak)}: ${E(x.eski)} → <b style="color:${col(x.yeni)}">${E(TX[x.yeni] || x.yeni)}</b></div>`).join("") || "kayıt yok";
-    el.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">${box("Devre kesici", dv)}${box("Aday stratejiler (gölge)", ad)}${box("G7 milisaniye testi", g7)}${box("Fitil avcısı (canlı gölge)", fl)}${box("Son değişiklikler", lg)}</div>`;
+    el.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">${box("Devre kesici", dv)}${box("Aday stratejiler (gölge)", ad)}${box("G7 milisaniye testi", g7)}${box("Yeni stratejiler (kâğıt hesap)", st)}${box("Son değişiklikler", lg)}</div>`;
   } catch (e) { el.innerHTML = '<div class="empty">bağlanamadı</div>'; }
 }
 
