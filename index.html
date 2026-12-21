@@ -1419,7 +1419,7 @@ sphereInit(); sphereEvents(); requestAnimationFrame(sphereFrame); setTimeout(hud
   await refresh(); await refreshNews(); await refreshSymbol(); await loadSettings();
   if (store.get("jorvis_rem_open") !== "0") $("#rem").classList.add("open");
   await loadRem(); setInterval(() => loadRem(false), 60000);
-  setInterval(refresh, 3000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
+  setInterval(refresh, 15000); setInterval(refreshNews, 10000); setInterval(refreshSymbol, 5000);
   refreshChamp(); setInterval(refreshChamp, 60000);
   refreshOgr(); setInterval(refreshOgr, 30000);
   refreshAvci(); setInterval(refreshAvci, 10000);
