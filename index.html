@@ -1273,10 +1273,10 @@ function renderSelfAudit(rc) {
   else {
     $("#saWhen").textContent = tr("h_sa_when", {h: sa.hours, t: when(sa.ts_ms)});
     $("#saTab").innerHTML = (sa.moves || []).length ? sa.moves.map(m => {
-      const ok = (m.kind || "").startsWith("YAKALADI");
+      const ok = (m.kind || "").startsWith("YAKALADI"), seen = (m.kind || "").startsWith("AVCI GORDU");
       return `<tr style="cursor:default"><td style="text-align:left"><b>${esc(m.symbol.replace("_USDT", ""))}</b></td>
       <td class="${m.pct >= 0 ? "up" : "down"}">${hP(m.pct, 1)}% <span class="dim">/${m.window_h}s</span></td><td class="dim">${esc(m.start || "")}</td>
-      <td style="text-align:left;white-space:normal;font-size:10px" class="${ok ? "up" : "down"}">${esc(m.verdict)}</td></tr>`;
+      <td style="text-align:left;white-space:normal;font-size:10px" class="${ok ? "up" : (seen ? "dim" : "down")}">${esc(m.verdict)}</td></tr>`;
     }).join("") : `<tr><td colspan="4" class="empty">${esc(tr("h_sa_none"))}</td></tr>`;
   }
   if (!ni) { $("#niTab").innerHTML = `<tr><td colspan="9" class="empty">${esc(tr("h_ms_wait"))}</td></tr>`; $("#nsTab").innerHTML = ""; $("#niWhen").textContent = ""; return; }
